@@ -1,0 +1,29 @@
+# Local planning docs (not published)
+docs/requirements/
+
+# Environment variables (only .env.example is committed)
+.env*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+.next/
+out/
+build/
+dist/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+
+# Tests
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Cache and OS files
+.cache/
+.turbo/
+.eslintcache
+.DS_Store
+*.log
