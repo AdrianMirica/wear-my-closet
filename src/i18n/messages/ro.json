@@ -1,0 +1,36 @@
+{
+  "Metadata": {
+    "title": "Wear My Closet",
+    "description": "Un spațiu personal pentru o garderobă organizată cu grijă."
+  },
+  "Navigation": {
+    "skipToContent": "Sari la conținut",
+    "languageLabel": "Limba",
+    "currentLanguage": "Limba curentă: {language}",
+    "switchTo": "Schimbă limba în {language}",
+    "ro": "Română",
+    "en": "Engleză"
+  },
+  "HomePage": {
+    "title": "Garderoba ta, organizată cu grijă.",
+    "description": "Un spațiu personal pentru garderoba ta, construit cu grijă, pas cu pas."
+  },
+  "OfflinePage": {
+    "title": "Ești offline.",
+    "description": "Această pagină nu este încă disponibilă. Reconectează-te la internet și încearcă din nou.",
+    "homeButton": "Deschide pagina principală salvată"
+  },
+  "Pwa": {
+    "supportTitle": "Unele funcții offline nu sunt disponibile",
+    "secureContextRequired": "Funcțiile offline necesită o conexiune securizată (HTTPS sau localhost).",
+    "serviceWorkerUnsupported": "Acest browser nu acceptă service worker-e, așa că aplicația nu poate fi salvată pentru utilizare offline.",
+    "serviceWorkerRegistrationFailed": "Aplicația offline nu a putut fi activată. Verifică conexiunea și redeschide aplicația.",
+    "indexedDbUnsupported": "IndexedDB nu este disponibil. Datele garderobei offline nu sunt încă implementate și vor necesita suport IndexedDB.",
+    "installPromptFailed": "Fereastra de instalare nu s-a putut deschide. Folosește meniul browserului pentru a instala aplicația sau a o adăuga pe ecranul principal.",
+    "updateActivationFailed": "Versiunea nouă nu a putut fi activată. Reîncarcă pagina pentru a încerca din nou.",
+    "installDescription": "Adaugă Wear My Closet pe ecranul principal pentru acces rapid.",
+    "installButton": "Instalează aplicația",
+    "updateAvailable": "Este disponibilă o versiune nouă.",
+    "updateButton": "Reîncarcă pentru actualizare"
+  }
+}

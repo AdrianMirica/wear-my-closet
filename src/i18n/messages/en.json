@@ -1,0 +1,36 @@
+{
+  "Metadata": {
+    "title": "Wear My Closet",
+    "description": "A personal space for a thoughtfully organized wardrobe."
+  },
+  "Navigation": {
+    "skipToContent": "Skip to content",
+    "languageLabel": "Language",
+    "currentLanguage": "Current language: {language}",
+    "switchTo": "Switch language to {language}",
+    "ro": "Romanian",
+    "en": "English"
+  },
+  "HomePage": {
+    "title": "Your personal closet, thoughtfully organized.",
+    "description": "A personal space for your wardrobe, built thoughtfully one step at a time."
+  },
+  "OfflinePage": {
+    "title": "You are offline.",
+    "description": "This page is not available yet. Reconnect to the internet and try again.",
+    "homeButton": "Open the saved home page"
+  },
+  "Pwa": {
+    "supportTitle": "Some offline features are unavailable",
+    "secureContextRequired": "Offline support requires a secure connection (HTTPS or localhost).",
+    "serviceWorkerUnsupported": "This browser does not support service workers, so the app shell cannot be saved for offline use.",
+    "serviceWorkerRegistrationFailed": "The offline app shell could not be enabled. Check your connection and open the app again.",
+    "indexedDbUnsupported": "IndexedDB is unavailable. Offline wardrobe data is not available yet and will require IndexedDB support.",
+    "installPromptFailed": "The install prompt could not be opened. Use your browser menu to install or add this app to your home screen.",
+    "updateActivationFailed": "The new version could not be activated. Reload the page to try again.",
+    "installDescription": "Add Wear My Closet to your home screen for quicker access.",
+    "installButton": "Install app",
+    "updateAvailable": "A new version is available.",
+    "updateButton": "Reload to update"
+  }
+}

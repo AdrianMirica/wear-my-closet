@@ -24,6 +24,30 @@ pnpm dev
 
 Open <http://localhost:3000>.
 
+## Languages and offline support
+
+Romanian is the default language; use the language links in the header to switch
+between Romanian and English. The app shell, hashed Next.js assets, public fonts,
+icons, and localized offline fallback pages are precached after a successful
+online visit. Production builds generate the Serwist service worker as part of
+`pnpm build`; service worker registration is disabled in development.
+
+Only the public app shell is available offline in M0.3. Wardrobe data, sync,
+authentication, and image caching are not implemented yet; no dynamic or
+authenticated HTML is cached. IndexedDB support is checked now, but offline data
+storage is deferred until M1. Install prompts are shown only in browsers that
+provide the native install event; otherwise, use the browser's install or
+"Add to Home Screen" menu.
+
+Regenerate the original app icons after changing their source drawing:
+
+```sh
+python3 scripts/generate-pwa-icons.py
+```
+
+The bundled DM Sans font is licensed under the SIL Open Font License 1.1; see
+`public/fonts/OFL.txt`.
+
 ## Checks
 
 Run the checks currently configured in the project:
@@ -32,12 +56,12 @@ Run the checks currently configured in the project:
 pnpm lint
 pnpm typecheck
 pnpm test:unit
+pnpm build
 pnpm test:integration
 pnpm format:check
-pnpm build
 ```
 
-For the browser smoke test, install the Playwright browser once and run:
+For the browser tests, install the Playwright browser once after building and run:
 
 ```sh
 pnpm exec playwright install chromium
