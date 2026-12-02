@@ -40,7 +40,11 @@ import {
   type Category,
 } from "./attributes";
 import { wardrobeColorPalette } from "./color-palette";
-import { ImagePreparationError, prepareImage } from "./image-preparation";
+import {
+  ImagePreparationError,
+  prepareImage,
+  retryableImageErrors,
+} from "./image-preparation";
 import { acceptedImageTypes } from "./image-preparation-contract";
 import type {
   ImagePreparationErrorCode,
@@ -642,6 +646,10 @@ function Wardrobe({
         categories={categories}
         categoryMap={categoryMap}
         onCancel={() => removeEntry(active.key)}
+        onRetry={() => {
+          patchEntry(active.key, { status: "pending", errorCode: undefined });
+          void runQueue();
+        }}
         onChange={(patch) => patchEntry(active.key, patch)}
         onCreateCustomCategory={addCustomCategory}
         onSave={() => void saveEntry(active)}
@@ -889,6 +897,7 @@ function AddFlow({
   onChange,
   onSave,
   onCancel,
+  onRetry,
   onCreateCustomCategory,
 }: {
   queue: QueueEntry[];
@@ -900,6 +909,7 @@ function AddFlow({
   onChange: (patch: Partial<QueueEntry>) => void;
   onSave: () => void;
   onCancel: () => void;
+  onRetry: () => void;
   onCreateCustomCategory: (base: Category, name: string) => Promise<Category>;
 }) {
   const t = useTranslations("Wardrobe");
@@ -952,10 +962,20 @@ function AddFlow({
               <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
               {t(`imageErrors.${active.errorCode ?? "processing-failed"}`)}
             </p>
-            <Button onClick={onCancel} type="button" variant="outline">
-              <X aria-hidden />
-              {t("discard")}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {retryableImageErrors.includes(
+                active.errorCode ?? "processing-failed",
+              ) && (
+                <Button onClick={onRetry} type="button" variant="outline">
+                  <RefreshCw aria-hidden />
+                  {t("retry")}
+                </Button>
+              )}
+              <Button onClick={onCancel} type="button" variant="outline">
+                <X aria-hidden />
+                {t("discard")}
+              </Button>
+            </div>
           </div>
         ) : active.status === "pending" || active.status === "preparing" ? (
           <div className="grid justify-items-start gap-3">
@@ -1026,7 +1046,6 @@ function AddFlow({
 
 function useItemText() {
   const t = useTranslations("Wardrobe");
-  const taxonomy = useTranslations("WardrobeTaxonomy");
   const colorNames = useTranslations("WardrobeColors");
   const categoryLabel = useCategoryLabel();
   return useCallback(
@@ -1039,7 +1058,6 @@ function useItemText() {
         label: t("itemLabel", { type, colors: colors.join(", ") }),
         terms: [
           type,
-          category ? taxonomy(`groups.${category.group}`) : "",
           ...colors,
           ...item.materials.map((material) => t(`materialValues.${material}`)),
           ...item.occasions.map((occasion) => t(`occasionValues.${occasion}`)),
@@ -1049,7 +1067,7 @@ function useItemText() {
         ],
       };
     },
-    [categoryLabel, colorNames, t, taxonomy],
+    [categoryLabel, colorNames, t],
   );
 }
 

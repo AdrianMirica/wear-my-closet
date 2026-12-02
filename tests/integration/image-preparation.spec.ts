@@ -429,6 +429,35 @@ test("refuses an encoded image if the browser leaves metadata in it", async ({
   expect(errorCode).toBe("metadata-present");
 });
 
+test("retries once with a fresh worker when the first one fails", async ({
+  page,
+}) => {
+  let workerLoads = 0;
+  await page.unroute("**/image-preparation.worker.ts");
+  await page.route("**/image-preparation.worker.ts", (route) => {
+    workerLoads += 1;
+    return workerLoads === 1
+      ? route.fulfill({ status: 503, body: "" })
+      : route.fulfill({ contentType: "text/javascript", body: workerBundle });
+  });
+  const type = await page.evaluate(async () => {
+    const url = "/__test-image-preparation.js";
+    const { prepareImage } = await import(url);
+    const canvas = document.createElement("canvas");
+    const png = await new Promise<Blob>((resolveBlob, reject) =>
+      canvas.toBlob((blob) =>
+        blob ? resolveBlob(blob) : reject(new Error("PNG encoding failed")),
+      ),
+    );
+    const prepared = await prepareImage(
+      new File([png], "photo.png", { type: "image/png" }),
+    );
+    return prepared.image.type;
+  });
+  expect(type).toBe("image/webp");
+  expect(workerLoads).toBe(2);
+});
+
 for (const { description, setup } of [
   {
     description: "OffscreenCanvas is unavailable",

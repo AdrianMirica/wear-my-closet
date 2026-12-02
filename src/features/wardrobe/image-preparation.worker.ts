@@ -280,9 +280,18 @@ async function encodeWithLibwebp(
     return new Uint8Array(
       await encode(image, { quality: Math.round(quality * 100) }),
     );
-  } catch {
+  } catch (error) {
+    console.error("WebP encoder failed", error);
     return null;
   }
+}
+
+// iOS caps the memory all canvases may hold and frees it only after garbage
+// collection, so canvases are emptied as soon as their pixels are no longer
+// needed.
+function release(canvas: OffscreenCanvas) {
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 async function encodeWebp(
@@ -297,25 +306,31 @@ async function encodeWebp(
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
   const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d");
-  if (!context || typeof canvas.convertToBlob !== "function") {
-    return { ok: false, code: "browser-unsupported" };
-  }
-  context.drawImage(bitmap, 0, 0, width, height);
   let encodedBytes: Uint8Array<ArrayBuffer>;
-  if (await canEncodeWebp()) {
-    const encoded = await canvas.convertToBlob({ type: "image/webp", quality });
-    if (encoded.type !== "image/webp") {
+  try {
+    const context = canvas.getContext("2d");
+    if (!context || typeof canvas.convertToBlob !== "function") {
       return { ok: false, code: "browser-unsupported" };
     }
-    encodedBytes = new Uint8Array(await encoded.arrayBuffer());
-  } else {
-    const encoded = await encodeWithLibwebp(
-      context.getImageData(0, 0, width, height),
-      quality,
-    );
-    if (!encoded) return { ok: false, code: "browser-unsupported" };
-    encodedBytes = encoded;
+    context.drawImage(bitmap, 0, 0, width, height);
+    if (await canEncodeWebp()) {
+      const encoded = await canvas.convertToBlob({
+        type: "image/webp",
+        quality,
+      });
+      if (encoded.type !== "image/webp") {
+        return { ok: false, code: "browser-unsupported" };
+      }
+      encodedBytes = new Uint8Array(await encoded.arrayBuffer());
+    } else {
+      const pixels = context.getImageData(0, 0, width, height);
+      release(canvas);
+      const encoded = await encodeWithLibwebp(pixels, quality);
+      if (!encoded) return { ok: false, code: "browser-unsupported" };
+      encodedBytes = encoded;
+    }
+  } finally {
+    release(canvas);
   }
   const encodedView = new DataView(encodedBytes.buffer);
   const chunks = webpChunks(encodedBytes, encodedView);
@@ -372,13 +387,16 @@ function sampleColors(bitmap: ImageBitmap): DominantColor[] | null {
   } catch (error) {
     if (error instanceof NoVisiblePixelsError) return null;
     throw error;
+  } finally {
+    release(canvas);
   }
 }
 
 self.onmessage = async ({ data }: MessageEvent<File>) => {
   try {
     self.postMessage(await prepare(data));
-  } catch {
+  } catch (error) {
+    console.error("Image preparation failed", error);
     self.postMessage({
       ok: false,
       code: "processing-failed",

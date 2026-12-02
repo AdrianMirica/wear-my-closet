@@ -13,9 +13,35 @@ export class ImagePreparationError extends Error {
   }
 }
 
-export function prepareImage(
+// Failures that can be transient on phones: the worker or the WebAssembly
+// encoder failed to load, or the browser ran short of memory right after the
+// camera closed.
+export const retryableImageErrors: readonly ImagePreparationErrorCode[] = [
+  "processing-failed",
+  "browser-unsupported",
+];
+
+export async function prepareImage(
   file: File,
-  { signal }: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal } = {},
+): Promise<PreparedImage> {
+  try {
+    return await prepareOnce(file, options);
+  } catch (error) {
+    if (
+      options.signal?.aborted ||
+      !(error instanceof ImagePreparationError) ||
+      !retryableImageErrors.includes(error.code)
+    ) {
+      throw error;
+    }
+    return prepareOnce(file, options);
+  }
+}
+
+function prepareOnce(
+  file: File,
+  { signal }: { signal?: AbortSignal },
 ): Promise<PreparedImage> {
   if (signal?.aborted) {
     return Promise.reject(
@@ -61,7 +87,8 @@ export function prepareImage(
       if (data.ok) resolve(data.result);
       else reject(new ImagePreparationError(data.code));
     };
-    worker.onerror = () => {
+    worker.onerror = (event) => {
+      console.error("Image preparation worker failed", event.message);
       cleanup();
       reject(new ImagePreparationError("processing-failed"));
     };

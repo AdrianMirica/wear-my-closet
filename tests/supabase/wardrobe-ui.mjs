@@ -310,7 +310,25 @@ try {
   ).toBeVisible();
   await wardrobe.getByPlaceholder("Search your wardrobe").fill("sweater wool");
   await expect(grid.getByRole("listitem")).toHaveCount(1);
+  await wardrobe.getByPlaceholder("Search your wardrobe").fill("sweatshirt");
+  await expect(
+    wardrobe.getByText("No items match these filters."),
+  ).toBeVisible();
+  await expect(grid).toHaveCount(0);
   await wardrobe.getByPlaceholder("Search your wardrobe").fill("");
+  await page.goto("/ro");
+  const searchRo = wardrobe.getByPlaceholder("Caută în garderobă");
+  await searchRo.fill("hanorac");
+  await expect(
+    wardrobe.getByText("Niciun articol nu corespunde acestor filtre."),
+  ).toBeVisible();
+  await expect(grid).toHaveCount(0);
+  await searchRo.fill("pulover");
+  await expect(grid.getByRole("listitem")).toHaveCount(1);
+  await searchRo.fill("");
+  await expect(grid.getByRole("listitem")).toHaveCount(2);
+  await page.goto("/en");
+  await expect(grid.getByRole("listitem")).toHaveCount(2);
   await wardrobe.getByText("Filters", { exact: true }).click();
   await wardrobe.getByLabel("Category").selectOption("trousers");
   await expect(grid.getByRole("listitem")).toHaveCount(1);
