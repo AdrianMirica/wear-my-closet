@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -33,6 +33,11 @@ const client = (apiKey = key) =>
     auth: { persistSession: false, autoRefreshToken: false },
   });
 const admin = client(serviceKey);
+const wardrobe = "wardrobe-images";
+const wardrobeImage = Buffer.from(
+  "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+  "base64",
+);
 const userIds = [];
 const accountHashes = [];
 const testIp = `2001:db8:${Array.from({ length: 6 }, () =>
@@ -104,10 +109,14 @@ function close(server) {
 let authFailure;
 let rotationFailure;
 let deletionFailure;
+let pauseDeletion;
+let deletionGate;
 let storageFailure;
 let deletionBucket;
 let deletionBucketCreated = false;
 let deletionOperation;
+const wardrobePaths = [];
+let pausedUpload;
 const deletionObjects = [];
 const proxy = http.createServer((request, response) => {
   const isAuthUpdate =
@@ -150,26 +159,140 @@ const proxy = http.createServer((request, response) => {
     );
     return;
   }
-  const target = new URL(request.url, url);
-  const upstream = http.request(
-    target,
+  const forward = () => {
+    const target = new URL(request.url, url);
+    const upstream = http.request(
+      target,
+      {
+        method: request.method,
+        headers: { ...request.headers, host: target.host },
+      },
+      (upstreamResponse) => {
+        if (failure === "lost") {
+          upstreamResponse.resume();
+          upstreamResponse.on("end", () => response.socket.destroy());
+          return;
+        }
+        response.writeHead(
+          upstreamResponse.statusCode,
+          upstreamResponse.headers,
+        );
+        upstreamResponse.pipe(response);
+      },
+    );
+    upstream.on("error", () => response.destroy());
+    request.pipe(upstream);
+  };
+  if (isDeletion && pauseDeletion) {
+    const gate = pauseDeletion;
+    pauseDeletion = undefined;
+    gate.reached.resolve();
+    void gate.release.promise.then(forward);
+  } else {
+    forward();
+  }
+});
+
+function startPausedUpload(file, token, body) {
+  // The local API gateway can buffer the complete request before forwarding it.
+  const request = spawn(
+    "docker",
+    [
+      "exec",
+      "-i",
+      `supabase_storage_${projectId}`,
+      "node",
+      "-e",
+      `
+        const http = require("node:http");
+        const readline = require("node:readline");
+        const lines = readline.createInterface({ input: process.stdin });
+        let upload, lastByte;
+        lines.on("line", (line) => {
+          if (line === "finish") {
+            upload.end(lastByte);
+            return;
+          }
+          const { file, token, body } = JSON.parse(line);
+          const bytes = Buffer.from(body, "base64");
+          lastByte = bytes.subarray(-1);
+          upload = http.request("http://127.0.0.1:5000/object/wardrobe-images/" + file, {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + token,
+              "Content-Type": "image/webp",
+              "Content-Length": bytes.length,
+            },
+            signal: AbortSignal.timeout(45000),
+          }, (response) => {
+            response.resume();
+            response.once("end", () => console.log(response.statusCode));
+            lines.close();
+          });
+          upload.once("error", (error) => {
+            console.error(error.code ?? "upload failed");
+            process.exitCode = 1;
+            lines.close();
+          });
+          upload.write(bytes.subarray(0, -1));
+        });
+        lines.once("close", () => {
+          if (upload && !upload.writableEnded) upload.destroy();
+        });
+      `,
+    ],
     {
-      method: request.method,
-      headers: { ...request.headers, host: target.host },
-    },
-    (upstreamResponse) => {
-      if (failure === "lost") {
-        upstreamResponse.resume();
-        upstreamResponse.on("end", () => response.socket.destroy());
-        return;
-      }
-      response.writeHead(upstreamResponse.statusCode, upstreamResponse.headers);
-      upstreamResponse.pipe(response);
+      stdio: ["pipe", "pipe", "inherit"],
     },
   );
-  upstream.on("error", () => response.destroy());
-  request.pipe(upstream);
-});
+  let output = "";
+  const response = new Promise((resolve) => {
+    request.once("error", (error) => resolve({ error }));
+    request.stdin.once("error", (error) => resolve({ error }));
+    request.stdout.on("data", (chunk) => (output += chunk));
+    request.once("close", (code) => {
+      resolve(
+        code === 0 && /^\d{3}$/.test(output.trim())
+          ? { status: Number(output.trim()) }
+          : {
+              error: new Error(
+                "Paused Storage upload did not return a status.",
+              ),
+            },
+      );
+    });
+  });
+  request.stdin.write(
+    `${JSON.stringify({ file, token, body: body.toString("base64") })}\n`,
+  );
+  return { request, response, finish: () => request.stdin.end("finish\n") };
+}
+
+function storedWardrobeFiles(folder) {
+  return execFileSync(
+    "docker",
+    [
+      "exec",
+      `supabase_storage_${projectId}`,
+      "find",
+      "/mnt",
+      "-type",
+      "f",
+      "-path",
+      `*/wardrobe-images/${folder}/*`,
+    ],
+    { encoding: "utf8", timeout: 5000 },
+  ).trim();
+}
+
+async function waitForStorageCheck(check, message) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await delay(150);
+  }
+  assert.fail(message);
+}
 
 let app;
 let probeServer;
@@ -299,6 +422,16 @@ try {
   }
 
   const alice = await createUser();
+  const aliceImage = `${alice.id}/${randomUUID()}/${randomUUID()}/thumb.webp`;
+  const blockedImage = `${alice.id}/${randomUUID()}/${randomUUID()}/thumb.webp`;
+  wardrobePaths.push(aliceImage, blockedImage);
+  const aliceSession = await alice.user.auth.getSession();
+  if (aliceSession.error) throw aliceSession.error;
+  const aliceToken = aliceSession.data.session.access_token;
+  const aliceUpload = await alice.user.storage
+    .from(wardrobe)
+    .upload(aliceImage, wardrobeImage, { contentType: "image/webp" });
+  if (aliceUpload.error) throw aliceUpload.error;
   const invalid = await recover(alice.email, "0".repeat(32));
   const absentEmail = `missing-${randomBytes(12).toString("hex")}@example.com`;
   accountHashes.push(digest(absentEmail));
@@ -323,6 +456,24 @@ try {
   if (newLogin.error) throw newLogin.error;
   assert.deepEqual((await alice.user.from("profile").select()).data, []);
   const token = newLogin.data.session.access_token;
+  for (const storageToken of [aliceToken, token]) {
+    const headers = { apikey: key, Authorization: `Bearer ${storageToken}` };
+    const downloaded = await fetch(
+      `${url}/storage/v1/object/authenticated/${wardrobe}/${aliceImage}`,
+      { headers, signal: AbortSignal.timeout(8000) },
+    );
+    assert.equal(downloaded.ok, false);
+    const uploaded = await fetch(
+      `${url}/storage/v1/object/${wardrobe}/${blockedImage}`,
+      {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "image/webp" },
+        body: wardrobeImage,
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    assert.equal(uploaded.ok, false);
+  }
   const newPassword = randomBytes(24).toString("base64url");
   assert.equal(
     (
@@ -586,6 +737,20 @@ try {
   const remainingUser = await createUser();
   const deletingSession = await deleting.user.auth.getSession();
   const deletionAccessToken = deletingSession.data.session.access_token;
+  const deletedImage = `${deleting.id}/${randomUUID()}/${randomUUID()}/thumb.webp`;
+  const keptImage = `${remainingUser.id}/${randomUUID()}/${randomUUID()}/thumb.webp`;
+  const delayedFolder = `${deleting.id}/${randomUUID()}/${randomUUID()}`;
+  const delayedImage = `${delayedFolder}/thumb.webp`;
+  wardrobePaths.push(deletedImage, keptImage, delayedImage);
+  for (const [user, file] of [
+    [deleting, deletedImage],
+    [remainingUser, keptImage],
+  ]) {
+    const uploaded = await user.user.storage
+      .from(wardrobe)
+      .upload(file, wardrobeImage, { contentType: "image/webp" });
+    if (uploaded.error) throw uploaded.error;
+  }
   deletionBucket = `deletion-test-${randomBytes(8).toString("hex")}`;
   const createdBucket = await admin.storage.createBucket(deletionBucket, {
     public: false,
@@ -632,6 +797,15 @@ try {
   assert.equal(
     (await deleting.user.rpc("get_account_access_state")).data,
     "ready",
+  );
+  pausedUpload = startPausedUpload(
+    delayedImage,
+    deletionAccessToken,
+    wardrobeImage,
+  );
+  await waitForStorageCheck(
+    () => storedWardrobeFiles(delayedFolder).endsWith(".tmp"),
+    "Storage did not start receiving the paused upload before deletion.",
   );
   const prepared = await deleteAccount(
     { action: "prepare", password: deleting.password },
@@ -703,12 +877,45 @@ try {
     503,
   );
   assert.equal((await admin.auth.admin.getUserById(deleting.id)).error, null);
+  deletionGate = {
+    reached: Promise.withResolvers(),
+    release: Promise.withResolvers(),
+  };
+  pauseDeletion = deletionGate;
+  const firstExecution = deleteAccount({
+    action: "execute",
+    token: prepared.body.token,
+  });
+  await Promise.race([
+    deletionGate.reached.promise,
+    firstExecution.then(() => {
+      throw new Error("The first deletion did not reach Auth.");
+    }),
+    delay(10_000, undefined, { ref: false }).then(() => {
+      throw new Error("Timed out waiting for the first Auth deletion.");
+    }),
+  ]);
+  const resumed = await deleteAccount(
+    { action: "prepare", password: deleting.password },
+    deletionAccessToken,
+  );
+  assert.equal(resumed.status, 200);
+  assert.equal(
+    JSON.parse(Buffer.from(resumed.body.token.split(".")[0], "base64url"))
+      .operationId,
+    deletionOperation,
+  );
   deletionFailure = "lost";
   assert.equal(
-    (await deleteAccount({ action: "execute", token: prepared.body.token }))
+    (await deleteAccount({ action: "execute", token: resumed.body.token }))
       .status,
     503,
   );
+  deletionGate.release.resolve();
+  assert.deepEqual(await firstExecution, {
+    status: 200,
+    body: { status: "completed" },
+  });
   assert.deepEqual(
     await deleteAccount({ action: "execute", token: prepared.body.token }),
     {
@@ -738,6 +945,24 @@ try {
     (await remainingUser.user.from("profile").select()).data.length,
     1,
   );
+  pausedUpload.finish();
+  const lateUpload = await pausedUpload.response;
+  if (lateUpload.error) throw lateUpload.error;
+  assert.ok(lateUpload.status >= 400 && lateUpload.status < 500);
+  await waitForStorageCheck(
+    () => storedWardrobeFiles(deleting.id) === "",
+    "Storage left behind bytes after account deletion and the late upload.",
+  );
+  assert.equal(
+    database(`select count(*) from storage.objects where bucket_id = '${wardrobe}'
+      and split_part(name, '/', 1) = '${deleting.id}'`),
+    "0",
+  );
+  const kept = await remainingUser.user.storage
+    .from(wardrobe)
+    .download(keptImage);
+  if (kept.error) throw kept.error;
+  assert.deepEqual(Buffer.from(await kept.data.arrayBuffer()), wardrobeImage);
 
   const limitedEmail = `limited-${randomBytes(12).toString("hex")}@example.com`;
   accountHashes.push(digest(limitedEmail));
@@ -761,8 +986,12 @@ try {
     body: "x".repeat(2049),
   });
   assert.equal(oversized.status, 400);
-  console.log("Recovery HTTP success, retry and Auth failure checks passed.");
+  console.log(
+    "Recovery, restricted Storage and concurrent deletion checks passed.",
+  );
 } finally {
+  deletionGate?.release.resolve();
+  pausedUpload?.request.stdin.end();
   if (app && app.exitCode === null) {
     const exited = new Promise((resolve) => app.once("exit", resolve));
     app.kill("SIGTERM");
@@ -777,6 +1006,10 @@ try {
     if (removed.error) throw removed.error;
     const deletedBucket = await admin.storage.deleteBucket(deletionBucket);
     if (deletedBucket.error) throw deletedBucket.error;
+  }
+  if (wardrobePaths.length) {
+    const removed = await admin.storage.from(wardrobe).remove(wardrobePaths);
+    if (removed.error) throw removed.error;
   }
   for (const id of userIds) {
     const deleted = await admin.auth.admin.deleteUser(id);

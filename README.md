@@ -203,11 +203,26 @@ removes matching Storage objects before deleting the Auth identity. A
 short-lived retry token is kept in the current tab for up to 24 hours; if it
 expires, the user can sign in again to resume, or contact the administrator if
 the identity was already deleted and the outcome cannot be confirmed.
-Contradictory Storage ownership blocks deletion. The final Storage policies
-and handling of uploads already in flight are not yet implemented or verified.
-Reauthentication while an earlier deletion request is still in flight can
-also leave its final outcome requiring manual confirmation. Do not enable
-deletion for real accounts until these are resolved.
+Reauthenticating during deletion reuses the same operation. Concurrent
+retries report success only after Storage is clear and the Auth identity is
+gone. Contradictory Storage ownership blocks deletion.
+
+The private `wardrobe-images` bucket accepts WebP at
+`<owner-id>/<item-id>/<version-id>/{cutout,thumb,original}.webp`. Clients
+download directly with an authenticated request, not signed URLs, and
+replace a photo by writing a new version rather than overwriting a file.
+Storage's final metadata write locks the same account row as deletion: it
+either commits before deletion lists the files or is rejected. Local
+integration tests verify that Storage discards the bytes of a rejected upload
+that was already streaming, and that another user's files stay accessible.
+Before hosted rollout, verify support for the upload guard on the managed
+Storage table and repeat the cleanup test against the hosted backend.
+Deletion still needs to cover wardrobe and outfit rows as they are added;
+do not enable deletion for real accounts yet.
+
+```sh
+pnpm exec supabase status -o json | node tests/supabase/wardrobe-storage.mjs
+```
 
 Supabase Auth still permits a restricted user to modify Auth metadata or
 change a known current password through its direct API. These operations do not

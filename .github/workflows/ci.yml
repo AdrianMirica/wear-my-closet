@@ -85,7 +85,10 @@ jobs:
           SUPABASE_TEST_PROJECT_ID: wear-my-closet
         run: pnpm exec supabase status -o json | node tests/supabase/required-password-change.mjs
 
-      - name: Test recovery endpoint
+      - name: Test private wardrobe Storage
+        run: pnpm exec supabase status -o json | node tests/supabase/wardrobe-storage.mjs
+
+      - name: Test account endpoints and concurrent deletion
         env:
           SUPABASE_TEST_PROJECT_ID: wear-my-closet
         run: pnpm exec supabase status -o json | node tests/supabase/recovery-http.mjs

@@ -143,10 +143,14 @@ export async function POST(request: Request) {
       if (prepared.error?.code === "42501") {
         return privateResponse("unavailable", 403);
       }
-      if (prepared.error)
+      if (
+        prepared.error ||
+        typeof prepared.data !== "string" ||
+        !uuid.test(prepared.data)
+      )
         throw new Error("Account deletion preparation failed.");
       return privateResponse("prepared", 200, {
-        token: deletionToken(identity.userId, operationId, serviceKey),
+        token: deletionToken(identity.userId, prepared.data, serviceKey),
       });
     }
     if (
@@ -160,11 +164,10 @@ export async function POST(request: Request) {
     if (!operation) return privateResponse("rejected", 400);
     if (operation.expired) return privateResponse("expired", 410);
 
-    const existing = await admin.auth.admin.getUserById(operation.userId);
-    if (
-      existing.error?.status === 404 &&
-      existing.error.code === "user_not_found"
-    ) {
+    const identityMissing = (
+      error: { status?: number; code?: string } | null,
+    ) => error?.status === 404 && error.code === "user_not_found";
+    const verifyCompleted = async () => {
       const verified = await admin.rpc("account_deletion_was_ready", {
         operation_id: operation.operationId,
       });
@@ -172,6 +175,18 @@ export async function POST(request: Request) {
         throw new Error("Account deletion completion could not be verified.");
       }
       return privateResponse("completed", 200);
+    };
+    const unavailableOrCompleted = async () => {
+      const current = await admin.auth.admin.getUserById(operation.userId);
+      if (identityMissing(current.error)) return verifyCompleted();
+      if (current.error)
+        throw new Error("Account deletion identity lookup failed.");
+      return privateResponse("unavailable", 403);
+    };
+
+    const existing = await admin.auth.admin.getUserById(operation.userId);
+    if (identityMissing(existing.error)) {
+      return await verifyCompleted();
     }
     if (existing.error || !existing.data.user) {
       throw new Error("Account deletion identity lookup failed.");
@@ -182,8 +197,7 @@ export async function POST(request: Request) {
         operation_id: operation.operationId,
       });
     const objects = await list();
-    if (objects.error?.code === "42501")
-      return privateResponse("unavailable", 403);
+    if (objects.error?.code === "42501") return await unavailableOrCompleted();
     if (objects.error) throw new Error("Account object lookup failed.");
     for (const [bucket, names] of storageObjects(objects.data)) {
       for (let index = 0; index < names.length; index += 100) {
@@ -194,6 +208,8 @@ export async function POST(request: Request) {
       }
     }
     const remaining = await list();
+    if (remaining.error?.code === "42501")
+      return await unavailableOrCompleted();
     if (remaining.error || storageObjects(remaining.data).size !== 0) {
       throw new Error("Account object removal remains incomplete.");
     }
@@ -201,9 +217,11 @@ export async function POST(request: Request) {
       account_id: operation.userId,
       operation_id: operation.operationId,
     });
+    if (ready.error?.code === "42501") return await unavailableOrCompleted();
     if (ready.error)
       throw new Error("Account deletion readiness check failed.");
     const deleted = await admin.auth.admin.deleteUser(operation.userId);
+    if (identityMissing(deleted.error)) return await verifyCompleted();
     if (deleted.error) throw new Error("Account identity removal failed.");
     return privateResponse("completed", 200);
   } catch {
