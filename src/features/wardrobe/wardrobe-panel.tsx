@@ -8,15 +8,27 @@ import {
   ImagePlus,
   LoaderCircle,
   Pencil,
+  RefreshCw,
   Search,
   Trash2,
   TriangleAlert,
+  WifiOff,
   X,
 } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { isUserCacheBlocked, openUserCache } from "@/lib/cache/user-cache";
 import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { cn } from "@/lib/utils";
 import {
@@ -38,6 +50,7 @@ import {
   draftFromItem,
   draftToColumns,
   emptyDraft,
+  parseItemRow,
   type ItemDraft,
   type WardrobeItem,
 } from "./item-draft";
@@ -50,19 +63,34 @@ import {
 } from "./wardrobe-filters";
 import { WardrobeImage, WardrobeImageProvider } from "./wardrobe-image";
 import {
+  archiveChanges,
   createCustomCategory,
   createItem,
   deleteItem,
   findDuplicates,
+  imagePaths,
+  isRetryable,
   loadCategories,
   loadItems,
-  removeDeletedItemFiles,
-  setArchived,
-  updateItem,
+  parseCategoryRow,
+  removeOrphanImages,
+  updateItemRow,
   WardrobeConflictError,
+  WardrobeNetworkError,
 } from "./wardrobe-store";
+import {
+  flushQueue,
+  overlayPending,
+  prefetchThumbnails,
+  queueItemUpdate,
+  resolveConflict,
+  syncWardrobe,
+  type WardrobeCache,
+  type WardrobeConflict,
+} from "./wardrobe-sync";
 
 type Supabase = ReturnType<typeof createSupabaseBrowserClient>;
+type Row = Record<string, unknown>;
 
 type QueueEntry = {
   key: string;
@@ -88,23 +116,119 @@ type Screen =
 export function WardrobePanel({
   supabase,
   userId,
+  onCountChange,
 }: {
   supabase: Supabase;
   userId: string;
+  onCountChange?: (count: number) => void;
 }) {
+  const opened = useWardrobeCache(userId);
+  const online = useOnline();
+  const [reconnects, setReconnects] = useState(0);
+  useEffect(() => {
+    const reconnected = () => setReconnects((count) => count + 1);
+    window.addEventListener("online", reconnected);
+    return () => window.removeEventListener("online", reconnected);
+  }, []);
+  if (!opened) return null;
   return (
-    <WardrobeImageProvider supabase={supabase}>
-      <Wardrobe supabase={supabase} userId={userId} />
+    <WardrobeImageProvider
+      retryKey={reconnects}
+      store={opened.cache}
+      supabase={supabase}
+    >
+      <Wardrobe
+        cache={opened.cache}
+        onCountChange={onCountChange}
+        online={online}
+        reconnects={reconnects}
+        supabase={supabase}
+        userId={userId}
+      />
     </WardrobeImageProvider>
   );
+}
+
+// The wardrobe works without the device cache (e.g. private browsing without
+// IndexedDB); it is then simply unavailable offline.
+function useWardrobeCache(userId: string) {
+  const [state, setState] = useState<{
+    userId: string;
+    cache: WardrobeCache | null;
+  } | null>(null);
+  useEffect(() => {
+    let active = true;
+    let opened: WardrobeCache | null = null;
+    void (async () => {
+      try {
+        if (typeof indexedDB === "undefined") throw new Error("No IndexedDB.");
+        if (await isUserCacheBlocked(userId)) throw new Error("Blocked.");
+        opened = await openUserCache(userId, () => {
+          console.error("Wardrobe cache persistence failed.");
+        });
+        if (!active) {
+          await opened.close().catch(() => undefined);
+          return;
+        }
+        void navigator.storage?.persist?.().catch(() => undefined);
+        setState({ userId, cache: opened });
+      } catch {
+        if (active) setState({ userId, cache: null });
+      }
+    })();
+    return () => {
+      active = false;
+      void opened?.close().catch(() => undefined);
+    };
+  }, [userId]);
+  return state?.userId === userId ? state : null;
+}
+
+function subscribeOnline(callback: () => void) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+function useOnline() {
+  return useSyncExternalStore(
+    subscribeOnline,
+    () => navigator.onLine,
+    () => true,
+  );
+}
+
+const cleanupIntervalMs = 24 * 60 * 60 * 1000;
+
+function claimDailyCleanup(userId: string) {
+  const key = `wear-my-closet:orphan-cleanup:${userId}`;
+  try {
+    if (Date.now() - Number(localStorage.getItem(key) ?? 0) < cleanupIntervalMs)
+      return null;
+    localStorage.setItem(key, String(Date.now()));
+    return () => localStorage.removeItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function Wardrobe({
   supabase,
   userId,
+  cache,
+  online,
+  reconnects,
+  onCountChange,
 }: {
   supabase: Supabase;
   userId: string;
+  cache: WardrobeCache | null;
+  online: boolean;
+  reconnects: number;
+  onCountChange?: (count: number) => void;
 }) {
   const t = useTranslations("Wardrobe");
   const [load, setLoad] = useState<"loading" | "error" | "ready">("loading");
@@ -118,6 +242,13 @@ function Wardrobe({
   const controllers = useRef(new Map<string, AbortController>());
   const running = useRef(false);
   const mounted = useRef(true);
+  const syncing = useRef<Promise<void> | null>(null);
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [conflicts, setConflicts] = useState<WardrobeConflict[]>([]);
+  const [rejected, setRejected] = useState(false);
+  const [missingImages, setMissingImages] = useState(0);
 
   const categoryMap = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
@@ -125,29 +256,129 @@ function Wardrobe({
   );
   const recentIds = useMemo(() => recentCategoryIds(items), [items]);
 
-  const refresh = useCallback(
-    async (background = false) => {
-      if (!background) setLoad("loading");
-      try {
-        const [loadedCategories, loadedItems] = await Promise.all([
-          loadCategories(supabase),
-          loadItems(supabase),
-        ]);
-        if (!mounted.current) return;
-        setCategories(loadedCategories);
-        setItems(loadedItems);
-        setLoad("ready");
-        // Files of items deleted while offline or after a failed removal.
-        void removeDeletedItemFiles(supabase, loadedItems).catch(
+  const showCached = useCallback(async () => {
+    if (!cache) return null;
+    const [snapshot, pending] = await Promise.all([
+      cache.readWardrobe(),
+      cache.pending(),
+    ]);
+    const view = overlayPending(snapshot.items, pending);
+    if (mounted.current) {
+      setCategories(
+        snapshot.categories.flatMap((row) => {
+          const category = parseCategoryRow(row);
+          return category ? [category] : [];
+        }),
+      );
+      setItems(view.items);
+      setPendingIds(view.pendingIds);
+      setConflicts(view.conflicts);
+      cache
+        .hasImages(
+          view.items.filter((item) => !item.deletedAt).map((i) => i.imageThumb),
+        )
+        .then(
+          (found) => {
+            if (mounted.current) {
+              setMissingImages(found.filter((stored) => !stored).length);
+            }
+          },
           () => undefined,
         );
-      } catch (error) {
-        if (background) throw error;
-        if (mounted.current) setLoad("error");
+    }
+    return { synced: snapshot.sync !== null, items: view.items };
+  }, [cache]);
+
+  const afterSync = useCallback(() => {
+    const release = claimDailyCleanup(userId);
+    if (!release) return;
+    const queued = new Set(
+      queueRef.current.flatMap((entry) =>
+        Object.values(imagePaths(userId, entry.itemId, entry.versionId)),
+      ),
+    );
+    void removeOrphanImages(supabase, queued).catch(release);
+  }, [supabase, userId]);
+
+  const refresh = useCallback(
+    async (background = false) => {
+      if (!cache) {
+        if (!background) setLoad("loading");
+        try {
+          const [loadedCategories, loadedItems] = await Promise.all([
+            loadCategories(supabase),
+            loadItems(supabase),
+          ]);
+          if (!mounted.current) return;
+          setCategories(loadedCategories);
+          setItems(loadedItems);
+          setLoad("ready");
+          afterSync();
+        } catch (error) {
+          if (background) throw error;
+          if (mounted.current) setLoad("error");
+        }
+        return;
+      }
+      if (syncing.current) return syncing.current;
+      const run = (async () => {
+        let synced = false;
+        try {
+          synced = (await showCached())?.synced ?? false;
+        } catch {
+          synced = false;
+        }
+        if (mounted.current) {
+          if (synced) setLoad("ready");
+          else if (!background) setLoad("loading");
+        }
+        try {
+          await syncWardrobe(supabase, cache);
+          const flushed = await flushQueue(supabase, cache);
+          if (flushed.rejected && mounted.current) setRejected(true);
+          const view = await showCached();
+          if (mounted.current) setLoad("ready");
+          afterSync();
+          if (view) {
+            void prefetchThumbnails(
+              supabase,
+              cache,
+              view.items
+                .filter((item) => !item.deletedAt)
+                .map((item) => item.imageThumb),
+            )
+              .then(() => showCached())
+              .catch(() => undefined);
+          }
+        } catch (error) {
+          if (synced && isRetryable(error)) return;
+          if (background) throw error;
+          if (mounted.current && !synced) setLoad("error");
+        }
+      })();
+      syncing.current = run;
+      try {
+        await run;
+      } finally {
+        syncing.current = null;
       }
     },
-    [supabase],
+    [afterSync, cache, showCached, supabase],
   );
+
+  useEffect(() => {
+    if (!reconnects) return;
+    void Promise.resolve()
+      .then(() => refresh(true))
+      .catch(() => undefined);
+  }, [reconnects, refresh]);
+
+  const activeCount = items.filter(
+    (item) => !item.deletedAt && !item.archivedAt,
+  ).length;
+  useEffect(() => {
+    if (load === "ready") onCountChange?.(activeCount);
+  }, [activeCount, load, onCountChange]);
 
   useEffect(() => {
     mounted.current = true;
@@ -262,7 +493,7 @@ function Wardrobe({
     if (!entry.prepared) return;
     patchEntry(entry.key, { status: "saving", saveFailed: false });
     try {
-      const saved = await createItem(supabase, {
+      const { item: saved, row } = await createItem(supabase, {
         userId,
         itemId: entry.itemId,
         versionId: entry.versionId,
@@ -272,6 +503,7 @@ function Wardrobe({
         original: entry.keepOriginal ? entry.prepared.image : null,
         columns: draftToColumns(entry.draft, categoryMap),
       });
+      await cache?.writeWardrobe({ items: [row] }).catch(() => undefined);
       if (!mounted.current) return;
       setItems((current) => [
         saved,
@@ -295,6 +527,62 @@ function Wardrobe({
     );
   }
 
+  // Online edits go straight to the server so conflicts surface immediately.
+  // Offline, or when the request cannot reach the server, the edit is queued
+  // on the device and sent once the connection returns.
+  async function changeItem(item: WardrobeItem, changes: Row) {
+    if (online && !pendingIds.has(item.id)) {
+      try {
+        const row = await updateItemRow(
+          supabase,
+          item.id,
+          item.version,
+          changes,
+        );
+        const updated = parseItemRow(row);
+        if (!updated) throw new Error("The saved item could not be read.");
+        await cache?.writeWardrobe({ items: [row] }).catch(() => undefined);
+        replaceItem(updated);
+        return updated;
+      } catch (error) {
+        if (!cache || !isRetryable(error)) throw error;
+      }
+    }
+    if (!cache) throw new WardrobeNetworkError();
+    await queueItemUpdate(cache, item, changes);
+    const view = await showCached();
+    if (online) void refresh(true).catch(() => undefined);
+    const updated = view?.items.find((candidate) => candidate.id === item.id);
+    if (!updated) throw new Error("The queued item could not be read.");
+    return updated;
+  }
+
+  async function removeItem(item: WardrobeItem) {
+    const { item: deleted, row } = await deleteItem(supabase, item);
+    if (cache) {
+      try {
+        if (row) await cache.writeWardrobe({ items: [row] });
+        if (pendingIds.has(item.id)) await cache.acknowledge(item.id);
+        await showCached();
+        return;
+      } catch {
+        // The next sync brings the cache up to date.
+      }
+    }
+    replaceItem(deleted);
+  }
+
+  async function resolve(conflict: WardrobeConflict, keep: "local" | "remote") {
+    if (!cache) return;
+    try {
+      await resolveConflict(cache, conflict, keep);
+      await showCached();
+      if (keep === "local" && online) await refresh(true);
+    } catch {
+      // Left queued; the banner stays until the choice succeeds.
+    }
+  }
+
   const header = (
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div>
@@ -303,15 +591,25 @@ function Wardrobe({
         </h2>
         {load === "ready" && (
           <p className="text-muted-foreground mt-1 text-sm">
-            {t("count", {
-              count: items.filter((item) => !item.deletedAt && !item.archivedAt)
-                .length,
-            })}
+            {t("count", { count: activeCount })}
           </p>
         )}
       </div>
-      {load === "ready" && <AddButtons onFiles={addFiles} />}
+      {load === "ready" && <AddButtons disabled={!online} onFiles={addFiles} />}
     </div>
+  );
+
+  const banner = load === "ready" && (
+    <SyncStatus
+      categoryMap={categoryMap}
+      conflicts={conflicts}
+      missingImages={missingImages}
+      onDismissRejected={() => setRejected(false)}
+      onResolve={(conflict, keep) => void resolve(conflict, keep)}
+      online={online}
+      pending={pendingIds.size - conflicts.length}
+      rejected={rejected}
+    />
   );
 
   let body: ReactNode;
@@ -364,17 +662,17 @@ function Wardrobe({
         item={item}
         onBack={() => setScreen({ kind: "list" })}
         onCreateCustomCategory={addCustomCategory}
-        onDeleted={(deleted) => {
-          replaceItem(deleted);
+        onChangeItem={changeItem}
+        onDelete={async (target) => {
+          await removeItem(target);
           setScreen({ kind: "list" });
         }}
         onEdit={(editing) =>
           setScreen({ kind: editing ? "edit" : "detail", id: item.id })
         }
+        online={online}
         onReload={() => refresh(true)}
-        onUpdated={replaceItem}
         recentIds={recentIds}
-        supabase={supabase}
       />
     ) : null;
   }
@@ -401,14 +699,17 @@ function Wardrobe({
         {t("title")}
       </span>
       {header}
+      {banner}
       {body}
     </section>
   );
 }
 
 function AddButtons({
+  disabled,
   onFiles,
 }: {
+  disabled: boolean;
   onFiles: (event: ChangeEvent<HTMLInputElement>) => void;
 }) {
   const t = useTranslations("Wardrobe");
@@ -416,9 +717,15 @@ function AddButtons({
   const gallery = useRef<HTMLInputElement>(null);
   const accept = acceptedImageTypes.join(",");
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap items-center gap-2">
+      {disabled && (
+        <p className="text-muted-foreground basis-full text-xs sm:basis-auto">
+          {t("addOnlineOnly")}
+        </p>
+      )}
       <Button
         className="min-h-11"
+        disabled={disabled}
         onClick={() => camera.current?.click()}
         type="button"
       >
@@ -427,6 +734,7 @@ function AddButtons({
       </Button>
       <Button
         className="min-h-11"
+        disabled={disabled}
         onClick={() => gallery.current?.click()}
         type="button"
         variant="outline"
@@ -455,6 +763,98 @@ function AddButtons({
         tabIndex={-1}
         type="file"
       />
+    </div>
+  );
+}
+
+function SyncStatus({
+  online,
+  pending,
+  conflicts,
+  rejected,
+  missingImages,
+  categoryMap,
+  onResolve,
+  onDismissRejected,
+}: {
+  online: boolean;
+  pending: number;
+  conflicts: WardrobeConflict[];
+  rejected: boolean;
+  missingImages: number;
+  categoryMap: ReadonlyMap<string, Category>;
+  onResolve: (conflict: WardrobeConflict, keep: "local" | "remote") => void;
+  onDismissRejected: () => void;
+}) {
+  const t = useTranslations("Wardrobe");
+  const itemText = useItemText();
+  if (online && !pending && !conflicts.length && !rejected) return null;
+  return (
+    <div className="grid gap-3" data-testid="wardrobe-sync-status">
+      {(!online || pending > 0) && (
+        <div
+          className="border-border bg-muted/40 flex items-start gap-3 rounded-lg border px-4 py-3 text-sm"
+          role="status"
+        >
+          {online ? (
+            <RefreshCw aria-hidden className="mt-0.5 size-4 shrink-0" />
+          ) : (
+            <WifiOff aria-hidden className="mt-0.5 size-4 shrink-0" />
+          )}
+          <div className="grid gap-1">
+            {!online && <p className="font-medium">{t("offlineTitle")}</p>}
+            {!online && (
+              <p className="text-muted-foreground">{t("offlineDescription")}</p>
+            )}
+            {pending > 0 && <p>{t("pendingChanges", { count: pending })}</p>}
+            {!online && missingImages > 0 && (
+              <p className="text-muted-foreground">
+                {t("missingImages", { count: missingImages })}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+      {conflicts.map((conflict) => (
+        <div
+          className="border-destructive/40 grid gap-3 rounded-lg border px-4 py-3 text-sm"
+          key={conflict.itemId}
+          role="alert"
+        >
+          <p>
+            {t("syncConflict", {
+              item: itemText(conflict.remote, categoryMap).type,
+            })}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onClick={() => onResolve(conflict, "local")}
+              type="button"
+              variant="outline"
+            >
+              {t("keepMine")}
+            </Button>
+            <Button
+              onClick={() => onResolve(conflict, "remote")}
+              type="button"
+              variant="outline"
+            >
+              {t("keepServer")}
+            </Button>
+          </div>
+        </div>
+      ))}
+      {rejected && (
+        <div
+          className="border-destructive/40 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm"
+          role="alert"
+        >
+          <p>{t("syncRejected")}</p>
+          <Button onClick={onDismissRejected} type="button" variant="ghost">
+            {t("dismiss")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -861,76 +1261,165 @@ function ItemList({
           {t("noResults")}
         </p>
       ) : (
-        <ul
-          className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
-          data-testid="wardrobe-grid"
-        >
-          {visible.map((item) => {
-            const text = itemText(item, categoryMap);
-            return (
-              <li
-                className="[contain-intrinsic-size:auto_18rem] [content-visibility:auto]"
-                key={item.id}
-              >
-                <button
-                  aria-label={text.label}
-                  className="focus-visible:ring-ring/50 group grid w-full gap-2 rounded-lg text-left outline-none focus-visible:ring-3"
-                  onClick={() => onOpen(item.id)}
-                  type="button"
-                >
-                  <WardrobeImage
-                    alt=""
-                    className="aspect-[3/4] rounded-lg transition-opacity group-hover:opacity-90"
-                    errorLabel={t("imageError")}
-                    path={item.imageThumb}
-                  />
-                  <span className="flex items-center gap-2 text-sm">
-                    <span className="flex -space-x-1">
-                      {item.colors.map((color) => (
-                        <span
-                          aria-hidden
-                          className="border-background size-3.5 rounded-full border-2"
-                          key={color.paletteKey}
-                          style={{ backgroundColor: color.hex }}
-                        />
-                      ))}
-                    </span>
-                    <span className="truncate">{text.type}</span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <VirtualItemGrid
+          categoryMap={categoryMap}
+          items={visible}
+          onOpen={onOpen}
+        />
       )}
     </div>
   );
 }
 
+const gridBreakpoints = [
+  [1024, 5],
+  [768, 4],
+  [640, 3],
+] as const;
+
+function columnsFor(width: number) {
+  return gridBreakpoints.find(([min]) => width >= min)?.[1] ?? 2;
+}
+
+function useGridColumns() {
+  const [columns, setColumns] = useState(() =>
+    typeof window === "undefined" ? 2 : columnsFor(window.innerWidth),
+  );
+  useEffect(() => {
+    const update = () => setColumns(columnsFor(window.innerWidth));
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  return columns;
+}
+
+function VirtualItemGrid({
+  items,
+  categoryMap,
+  onOpen,
+}: {
+  items: WardrobeItem[];
+  categoryMap: ReadonlyMap<string, Category>;
+  onOpen: (id: string) => void;
+}) {
+  const t = useTranslations("Wardrobe");
+  const itemText = useItemText();
+  const columns = useGridColumns();
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  const rowCount = Math.ceil(items.length / columns);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () =>
+      setScrollMargin(list.getBoundingClientRect().top + window.scrollY);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(document.body);
+    return () => observer.disconnect();
+  }, []);
+
+  const virtualizer = useWindowVirtualizer({
+    count: rowCount,
+    estimateSize: () => 320,
+    overscan: 3,
+    scrollMargin,
+  });
+  const rows = virtualizer.getVirtualItems();
+
+  return (
+    <div
+      aria-label={t("count", { count: items.length })}
+      className="relative"
+      data-testid="wardrobe-grid"
+      ref={listRef}
+      role="list"
+      style={{ height: virtualizer.getTotalSize() }}
+    >
+      {rows.map((row) => (
+        <div
+          className="absolute inset-x-0 top-0 grid gap-3 pb-3"
+          data-index={row.index}
+          key={row.key}
+          ref={virtualizer.measureElement}
+          role="presentation"
+          style={{
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+            transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
+          }}
+        >
+          {items
+            .slice(row.index * columns, row.index * columns + columns)
+            .map((item, offset) => {
+              const text = itemText(item, categoryMap);
+              return (
+                <div
+                  aria-posinset={row.index * columns + offset + 1}
+                  aria-setsize={items.length}
+                  key={item.id}
+                  role="listitem"
+                >
+                  <button
+                    aria-label={text.label}
+                    className="focus-visible:ring-ring/50 group grid w-full gap-2 rounded-lg text-left outline-none focus-visible:ring-3"
+                    onClick={() => onOpen(item.id)}
+                    type="button"
+                  >
+                    <WardrobeImage
+                      alt=""
+                      className="aspect-[3/4] rounded-lg transition-opacity group-hover:opacity-90"
+                      errorLabel={t("imageError")}
+                      path={item.imageThumb}
+                    />
+                    <span className="flex items-center gap-2 text-sm">
+                      <span className="flex -space-x-1">
+                        {item.colors.map((color) => (
+                          <span
+                            aria-hidden
+                            className="border-background size-3.5 rounded-full border-2"
+                            key={color.paletteKey}
+                            style={{ backgroundColor: color.hex }}
+                          />
+                        ))}
+                      </span>
+                      <span className="truncate">{text.type}</span>
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ItemDetail({
-  supabase,
   item,
   editing,
+  online,
   categories,
   categoryMap,
   recentIds,
   onBack,
   onEdit,
-  onUpdated,
-  onDeleted,
+  onChangeItem,
+  onDelete,
   onReload,
   onCreateCustomCategory,
 }: {
-  supabase: Supabase;
   item: WardrobeItem;
   editing: boolean;
+  online: boolean;
   categories: Category[];
   categoryMap: ReadonlyMap<string, Category>;
   recentIds: string[];
   onBack: () => void;
   onEdit: (editing: boolean) => void;
-  onUpdated: (item: WardrobeItem) => void;
-  onDeleted: (item: WardrobeItem) => void;
+  onChangeItem: (item: WardrobeItem, changes: Row) => Promise<WardrobeItem>;
+  onDelete: (item: WardrobeItem) => Promise<void>;
   onReload: () => Promise<void>;
   onCreateCustomCategory: (base: Category, name: string) => Promise<Category>;
 }) {
@@ -992,12 +1481,10 @@ function ItemDetail({
           onCreateCustomCategory={onCreateCustomCategory}
           onSubmit={() =>
             void run(async () => {
-              const updated = await updateItem(
-                supabase,
+              const updated = await onChangeItem(
                 item,
                 draftToColumns(draft, categoryMap),
               );
-              onUpdated(updated);
               setDraft(draftFromItem(updated));
               onEdit(false);
             }, t("updateError"))
@@ -1115,11 +1602,9 @@ function ItemDetail({
               <p className="text-sm font-medium">{t("deleteConfirm")}</p>
               <div className="flex flex-wrap gap-2">
                 <Button
-                  disabled={busy}
+                  disabled={busy || !online}
                   onClick={() =>
-                    void run(async () => {
-                      onDeleted(await deleteItem(supabase, item));
-                    }, t("deleteError"))
+                    void run(() => onDelete(item), t("deleteError"))
                   }
                   className="bg-destructive hover:bg-destructive/85 text-white"
                   type="button"
@@ -1155,9 +1640,7 @@ function ItemDetail({
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
-                    onUpdated(
-                      await setArchived(supabase, item, !item.archivedAt),
-                    );
+                    await onChangeItem(item, archiveChanges(!item.archivedAt));
                   }, t("updateError"))
                 }
                 type="button"
@@ -1171,7 +1654,7 @@ function ItemDetail({
                 {item.archivedAt ? t("unarchive") : t("archive")}
               </Button>
               <Button
-                disabled={busy}
+                disabled={busy || !online}
                 onClick={() => setConfirmDelete(true)}
                 type="button"
                 variant="ghost"
@@ -1179,6 +1662,11 @@ function ItemDetail({
                 <Trash2 aria-hidden />
                 {t("delete")}
               </Button>
+              {!online && (
+                <p className="text-muted-foreground basis-full text-xs">
+                  {t("deleteOnlineOnly")}
+                </p>
+              )}
             </div>
           )}
         </div>

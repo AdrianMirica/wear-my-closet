@@ -17,36 +17,61 @@ import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 type Supabase = ReturnType<typeof createSupabaseBrowserClient>;
 
 type ImageCache = {
+  retryKey: number;
   load(path: string): Promise<string>;
 };
 
 const ImageCacheContext = createContext<ImageCache | null>(null);
 
-// Object URLs live only while the signed-in wardrobe is mounted. Paths contain
-// the owner and an immutable image version, so entries never go stale.
+export type ImageStore = {
+  readImage(path: string): Promise<Blob | null>;
+  writeImage(path: string, blob: Blob): Promise<void>;
+};
+
+async function readStored(store: ImageStore | null, path: string) {
+  try {
+    return (await store?.readImage(path)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Object URLs live only while the signed-in wardrobe is mounted; blobs are
+// also kept in the per-user device cache for offline use. Paths contain the
+// owner and an immutable image version, so entries never go stale. Changing
+// `retryKey` retries images that failed, e.g. after reconnecting.
 export function WardrobeImageProvider({
   supabase,
+  store = null,
+  retryKey = 0,
   children,
 }: {
   supabase: Supabase;
+  store?: ImageStore | null;
+  retryKey?: number;
   children: ReactNode;
 }) {
   const urls = useRef(new Map<string, Promise<string>>());
   const cache = useMemo<ImageCache>(
     () => ({
+      retryKey,
       load(path) {
         let pending = urls.current.get(path);
         if (!pending) {
-          pending = downloadImage(supabase, path).then((blob) =>
-            URL.createObjectURL(blob),
-          );
+          pending = (async () => {
+            const stored = await readStored(store, path);
+            if (stored) return URL.createObjectURL(stored);
+            const blob = await downloadImage(supabase, path);
+            void store?.writeImage(path, blob).catch(() => undefined);
+            return URL.createObjectURL(blob);
+          })();
           pending.catch(() => urls.current.delete(path));
           urls.current.set(path, pending);
         }
         return pending;
       },
     }),
-    [supabase],
+    [retryKey, store, supabase],
   );
   useEffect(() => {
     const entries = urls.current;

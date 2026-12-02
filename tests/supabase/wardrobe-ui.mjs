@@ -366,6 +366,41 @@ try {
   await wardrobe.getByLabel("Show archived items").check();
   await expect(grid.getByRole("button", { name: /^Sweater/ })).toBeVisible();
   await wardrobe.getByLabel("Show archived items").uncheck();
+  await expect(page.getByTestId("account-item-count")).toHaveText(
+    "Your wardrobe has one item.",
+  );
+
+  await context.setOffline(true);
+  await expect(wardrobe.getByText("You are offline.")).toBeVisible();
+  await expect(
+    wardrobe.getByText("Adding clothes requires an internet connection."),
+  ).toBeVisible();
+  await grid.getByRole("button", { name: /^Jeans/ }).click();
+  await expect(
+    wardrobe.getByRole("button", { name: "Delete", exact: true }),
+  ).toBeDisabled();
+  await wardrobe.getByRole("button", { name: "Archive" }).click();
+  await expect(
+    wardrobe.getByRole("button", { name: "Restore from archive" }),
+  ).toBeVisible();
+  await expect(
+    wardrobe.getByText("One change is waiting to sync."),
+  ).toBeVisible();
+  rows = await itemRows();
+  assert.equal(rows[1].archived_at, null);
+  await context.setOffline(false);
+  await expect(
+    wardrobe.getByText("One change is waiting to sync."),
+  ).toHaveCount(0, { timeout: 20_000 });
+  rows = await itemRows();
+  assert.ok(rows[1].archived_at, "offline archive synced");
+  await wardrobe.getByRole("button", { name: "Restore from archive" }).click();
+  await expect(
+    wardrobe.getByRole("button", { name: "Archive", exact: true }),
+  ).toBeVisible();
+  rows = await itemRows();
+  assert.equal(rows[1].archived_at, null);
+  await wardrobe.getByRole("button", { name: "Back to wardrobe" }).click();
 
   await grid.getByRole("button", { name: /^Jeans/ }).click();
   await wardrobe.getByRole("button", { name: "Delete", exact: true }).click();

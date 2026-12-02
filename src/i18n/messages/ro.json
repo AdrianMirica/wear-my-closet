@@ -84,7 +84,9 @@
     "passwordError": "Parola nu a putut fi schimbată. Verifică parola curentă și asigură-te că parolele noi coincid și au cel puțin 8 caractere.",
     "copyError": "Copierea a eșuat. Selectează și copiază manual valoarea.",
     "copied": "Copiat.",
-    "logoutError": "Deconectarea nu a putut fi finalizată. Verifică conexiunea și încearcă din nou."
+    "logoutError": "Deconectarea nu a putut fi finalizată. Verifică conexiunea și încearcă din nou.",
+    "itemCount": "{count, plural, =0 {Garderoba ta nu are încă nicio haină.} one {Garderoba ta are o haină.} few {Garderoba ta are # haine.} other {Garderoba ta are # de haine.}}",
+    "offlineNotice": "Ești offline. Setările contului sunt disponibile după ce revii online."
   },
   "WardrobeColors": {
     "black": "Negru",
@@ -378,6 +380,17 @@
     "added": "Adăugat pe {date}",
     "historyLater": "Istoricul purtărilor și ținutele care conțin acest articol vor apărea aici când aceste funcții vor fi disponibile.",
     "attributes": "Detalii",
-    "itemLabel": "{type}, {colors}"
+    "itemLabel": "{type}, {colors}",
+    "addOnlineOnly": "Adăugarea hainelor necesită conexiune la internet.",
+    "deleteOnlineOnly": "Ștergerea necesită conexiune la internet.",
+    "offlineTitle": "Ești offline.",
+    "offlineDescription": "Vezi garderoba salvată pe acest dispozitiv. Editările și arhivările se salvează local și se sincronizează când revii online.",
+    "pendingChanges": "{count, plural, one {O modificare așteaptă sincronizarea.} few {# modificări așteaptă sincronizarea.} other {# de modificări așteaptă sincronizarea.}}",
+    "missingImages": "{count, plural, one {O poză nu este salvată pe dispozitiv și nu poate fi afișată offline.} few {# poze nu sunt salvate pe dispozitiv și nu pot fi afișate offline.} other {# de poze nu sunt salvate pe dispozitiv și nu pot fi afișate offline.}}",
+    "syncConflict": "„{item}” a fost modificat și pe alt dispozitiv cât timp erai offline. Ce versiune păstrezi?",
+    "keepMine": "Păstrează modificările mele",
+    "keepServer": "Păstrează versiunea salvată",
+    "syncRejected": "Unele modificări făcute offline nu au mai putut fi salvate (haina a fost ștearsă sau datele nu mai erau valide) și au fost anulate.",
+    "dismiss": "Am înțeles"
   }
 }

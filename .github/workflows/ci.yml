@@ -88,6 +88,11 @@ jobs:
       - name: Test wardrobe taxonomy, items and private Storage
         run: pnpm exec supabase status -o json | node tests/supabase/wardrobe-storage.mjs
 
+      - name: Test wardrobe orphan image cleanup
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/wardrobe-orphans.mjs
+
       - name: Test account endpoints and concurrent deletion
         env:
           SUPABASE_TEST_PROJECT_ID: wear-my-closet

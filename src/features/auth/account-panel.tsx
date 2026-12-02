@@ -43,6 +43,26 @@ type Message =
   | "copied"
   | "logoutError";
 const deletionStorageKey = "wear-my-closet-pending-deletion";
+// The last account that reached the ready state on this device. Offline, it
+// lets the saved wardrobe open without reaching the server.
+const lastReadyStorageKey = "wear-my-closet-last-ready-account";
+
+function readLastReady() {
+  try {
+    return localStorage.getItem(lastReadyStorageKey);
+  } catch {
+    return null;
+  }
+}
+
+function writeLastReady(userId: string | null) {
+  try {
+    if (userId) localStorage.setItem(lastReadyStorageKey, userId);
+    else localStorage.removeItem(lastReadyStorageKey);
+  } catch {
+    console.error("The offline account marker could not be updated.");
+  }
+}
 
 function signedOutView(current: View): View {
   return current === "signup" ||
@@ -126,9 +146,29 @@ function AccountFlow() {
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const [deletionToken, setDeletionToken] = useState<string | null>(null);
   const [deletionExpired, setDeletionExpired] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [itemCount, setItemCount] = useState<number | null>(null);
+  const sessionUser = useRef<string | null>(null);
   const revision = useRef(0);
   const showingChangedCode = useRef(false);
   const showingDeleted = useRef(false);
+
+  const openOffline = useCallback(() => {
+    const lastReady = readLastReady();
+    if (
+      typeof navigator === "undefined" ||
+      navigator.onLine ||
+      !lastReady ||
+      (sessionUser.current && sessionUser.current !== lastReady)
+    ) {
+      return false;
+    }
+    setUserId(lastReady);
+    setMessage(null);
+    setOffline(true);
+    setView("ready");
+    return true;
+  }, []);
 
   const refreshState = useCallback(async () => {
     const current = ++revision.current;
@@ -136,7 +176,7 @@ function AccountFlow() {
     try {
       response = await supabase.rpc("get_account_access_state");
     } catch {
-      if (current === revision.current) {
+      if (current === revision.current && !openOffline()) {
         setMessage("genericError");
         setView("error");
       }
@@ -145,10 +185,13 @@ function AccountFlow() {
     const { data, error } = response;
     if (current !== revision.current) return;
     if (error) {
-      setMessage("genericError");
-      setView("error");
+      if (!openOffline()) {
+        setMessage("genericError");
+        setView("error");
+      }
       return;
     }
+    setOffline(false);
     setMessage(null);
     switch (data) {
       case "setup_required":
@@ -165,6 +208,7 @@ function AccountFlow() {
         setView("deletePending");
         break;
       case "ready":
+        writeLastReady(sessionUser.current);
         setRecoveryCode(null);
         setView((current) =>
           current === "settingsChange" || current === "settingsCode"
@@ -176,7 +220,7 @@ function AccountFlow() {
         setMessage("genericError");
         setView("error");
     }
-  }, [supabase]);
+  }, [openOffline, supabase]);
 
   useEffect(() => {
     let active = true;
@@ -197,11 +241,16 @@ function AccountFlow() {
           console.error("Pending account deletion could not be read.");
         }
         if (session) {
+          sessionUser.current = session.user.id;
           setEmail(session.user.email ?? "");
           setUserId(session.user.id);
           void refreshState();
         } else {
           stateRevision.current++;
+          sessionUser.current = null;
+          // An expired session cannot be refreshed offline; the saved
+          // wardrobe stays available until the connection returns.
+          if (openOffline()) return;
           setRecoveryCode(null);
           setView(signedOutView);
         }
@@ -212,7 +261,26 @@ function AccountFlow() {
       stateRevision.current++;
       data.subscription.unsubscribe();
     };
-  }, [refreshState, supabase]);
+  }, [openOffline, refreshState, supabase]);
+
+  useEffect(() => {
+    if (!offline) return;
+    const reconnect = async () => {
+      const { data } = await supabase.auth.getSession();
+      if (data.session) {
+        sessionUser.current = data.session.user.id;
+        setEmail(data.session.user.email ?? "");
+        await refreshState();
+      } else if (navigator.onLine) {
+        revision.current++;
+        setOffline(false);
+        setView(signedOutView);
+      }
+    };
+    const listener = () => void reconnect();
+    window.addEventListener("online", listener);
+    return () => window.removeEventListener("online", listener);
+  }, [offline, refreshState, supabase]);
 
   function navigate(next: View) {
     setMessage(null);
@@ -476,10 +544,14 @@ function AccountFlow() {
     setBusy(true);
     setMessage(null);
     try {
-      const { data, error } = await supabase.auth.getClaims();
-      if (error || !data?.claims.sub) throw new Error("Identity unavailable.");
-      if (!(await isUserCacheBlocked(data.claims.sub))) {
-        const cache = await openUserCache(data.claims.sub, () => {
+      const { data, error } = await supabase.auth
+        .getClaims()
+        .catch(() => ({ data: null, error: true }));
+      const accountId =
+        !error && data?.claims.sub ? data.claims.sub : offline ? userId : null;
+      if (!accountId) throw new Error("Identity unavailable.");
+      if (!(await isUserCacheBlocked(accountId))) {
+        const cache = await openUserCache(accountId, () => {
           console.error("User cache persistence failed.");
         });
         try {
@@ -503,8 +575,13 @@ function AccountFlow() {
       setRecoveryCode(null);
       setTemporaryPassword(null);
       setEmail("");
+      writeLastReady(null);
       const result = await supabase.auth.signOut({ scope: "local" });
-      if (result.error) throw result.error;
+      if (result.error && !offline) throw result.error;
+      revision.current++;
+      sessionUser.current = null;
+      setOffline(false);
+      setItemCount(null);
       setView(signedOutView);
     } catch {
       setMessage("logoutError");
@@ -539,6 +616,7 @@ function AccountFlow() {
         return;
       }
       sessionStorage.removeItem(deletionStorageKey);
+      writeLastReady(null);
       setDeletionToken(null);
       setDeletionExpired(false);
       showingDeleted.current = true;
@@ -674,7 +752,12 @@ function AccountFlow() {
   return (
     <>
       {view === "ready" && userId && (
-        <WardrobePanel key={userId} supabase={supabase} userId={userId} />
+        <WardrobePanel
+          key={userId}
+          onCountChange={setItemCount}
+          supabase={supabase}
+          userId={userId}
+        />
       )}
       <Panel>
         <div aria-busy={busy} className="grid gap-5">
@@ -1065,11 +1148,24 @@ function AccountFlow() {
           )}
           {view === "ready" && (
             <div className="grid gap-4">
-              <p className="text-muted-foreground text-sm">
-                {t("signedIn", { email })}
-              </p>
-              <ProfileSettings supabase={supabase} />
-              <details className="border-border border-t pt-4">
+              {email && (
+                <p className="text-muted-foreground text-sm">
+                  {t("signedIn", { email })}
+                </p>
+              )}
+              {itemCount !== null && (
+                <p className="text-sm" data-testid="account-item-count">
+                  {t("itemCount", { count: itemCount })}
+                </p>
+              )}
+              {offline ? (
+                <p className="text-muted-foreground text-sm" role="status">
+                  {t("offlineNotice")}
+                </p>
+              ) : (
+                <ProfileSettings supabase={supabase} />
+              )}
+              <details className="border-border border-t pt-4" hidden={offline}>
                 <summary className="focus-visible:outline-ring cursor-pointer rounded-sm text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2">
                   {t("securityTitle")}
                 </summary>

@@ -13,6 +13,36 @@ import Dexie, { type Table } from "dexie";
 type CachedClient = { userId: string; client: PersistedClient };
 type CacheControl = { userId: string; generation: number; blocked: boolean };
 
+export type CachedRow = {
+  userId: string;
+  id: string;
+  row: Record<string, unknown>;
+};
+
+export type WardrobeSyncState = {
+  userId: string;
+  cursor: string | null;
+  reconciledAt: string | null;
+  syncedAt: string | null;
+};
+
+type CachedImage = {
+  userId: string;
+  path: string;
+  blob: Blob;
+  size: number;
+  accessedAt: number;
+};
+
+export type WardrobeSnapshot = {
+  items: Record<string, unknown>[];
+  categories: Record<string, unknown>[];
+  sync: WardrobeSyncState | null;
+};
+
+const imageCacheLimitBytes = 150 * 1024 * 1024;
+const imageTouchIntervalMs = 60 * 60 * 1000;
+
 export type QueuedMutation = {
   userId: string;
   id: string;
@@ -25,6 +55,10 @@ class UserCacheDatabase extends Dexie {
   clients!: Table<CachedClient, string>;
   mutations!: Table<QueuedMutation, [string, string]>;
   controls!: Table<CacheControl, string>;
+  wardrobeItems!: Table<CachedRow, [string, string]>;
+  wardrobeCategories!: Table<CachedRow, [string, string]>;
+  wardrobeSync!: Table<WardrobeSyncState, string>;
+  wardrobeImages!: Table<CachedImage, [string, string]>;
 
   constructor() {
     super("wear-my-closet-user-cache");
@@ -34,6 +68,12 @@ class UserCacheDatabase extends Dexie {
     });
     this.version(2).stores({
       controls: "userId",
+    });
+    this.version(3).stores({
+      wardrobeItems: "[userId+id], userId",
+      wardrobeCategories: "[userId+id], userId",
+      wardrobeSync: "userId",
+      wardrobeImages: "[userId+path], userId, [userId+accessedAt]",
     });
   }
 }
@@ -213,21 +253,178 @@ export async function openUserCache(
       await queryClient.invalidateQueries({ queryKey });
       await flush();
     },
-    async enqueue(kind: string, payload: unknown) {
+    // With an id, a pending mutation for the same key is replaced; `merge`
+    // combines it with the previous payload so edits coalesce per record.
+    async enqueue(
+      kind: string,
+      payload: unknown,
+      options: {
+        id?: string;
+        merge?: (previous: QueuedMutation) => unknown;
+      } = {},
+    ) {
       assertOpen();
       if (!kind.trim()) throw new Error("A mutation kind is required.");
-      const mutation: QueuedMutation = {
-        userId,
-        id: crypto.randomUUID(),
-        kind,
-        payload,
-        createdAt: Date.now(),
-      };
-      await db.transaction("rw", db.controls, db.mutations, async () => {
+      return db.transaction("rw", db.controls, db.mutations, async () => {
         await ensureCurrent();
-        await db.mutations.add(mutation);
+        const previous = options.id
+          ? await db.mutations.get([userId, options.id])
+          : undefined;
+        const mutation: QueuedMutation = {
+          userId,
+          id: options.id ?? crypto.randomUUID(),
+          kind,
+          payload:
+            previous && previous.kind === kind && options.merge
+              ? options.merge(previous)
+              : payload,
+          createdAt: previous?.createdAt ?? Date.now(),
+        };
+        await db.mutations.put(mutation);
+        return mutation;
       });
-      return mutation;
+    },
+    async readWardrobe(): Promise<WardrobeSnapshot> {
+      assertOpen();
+      return db.transaction(
+        "r",
+        [db.controls, db.wardrobeItems, db.wardrobeCategories, db.wardrobeSync],
+        async () => {
+          await ensureCurrent();
+          const [items, categories, sync] = await Promise.all([
+            db.wardrobeItems.where("userId").equals(userId).toArray(),
+            db.wardrobeCategories.where("userId").equals(userId).toArray(),
+            db.wardrobeSync.get(userId),
+          ]);
+          return {
+            items: items.map((entry) => entry.row),
+            categories: categories.map((entry) => entry.row),
+            sync: sync ?? null,
+          };
+        },
+      );
+    },
+    // `replace` swaps the whole cached set; otherwise rows are merged and a row
+    // only replaces the cached one when its version is not older.
+    async writeWardrobe(change: {
+      items?: Record<string, unknown>[];
+      replaceItems?: boolean;
+      categories?: Record<string, unknown>[];
+      sync?: Partial<Omit<WardrobeSyncState, "userId">>;
+    }) {
+      assertOpen();
+      await db.transaction(
+        "rw",
+        [db.controls, db.wardrobeItems, db.wardrobeCategories, db.wardrobeSync],
+        async () => {
+          await ensureCurrent();
+          if (change.items) {
+            const entries = change.items.flatMap((row) =>
+              typeof row.id === "string" ? [{ userId, id: row.id, row }] : [],
+            );
+            if (change.replaceItems) {
+              await db.wardrobeItems.where("userId").equals(userId).delete();
+              await db.wardrobeItems.bulkPut(entries);
+            } else {
+              const existing = await db.wardrobeItems.bulkGet(
+                entries.map((entry) => [userId, entry.id] as [string, string]),
+              );
+              await db.wardrobeItems.bulkPut(
+                entries.filter((entry, index) => {
+                  const current = existing[index]?.row.version;
+                  return (
+                    typeof current !== "number" ||
+                    typeof entry.row.version !== "number" ||
+                    entry.row.version >= current
+                  );
+                }),
+              );
+            }
+          }
+          if (change.categories) {
+            await db.wardrobeCategories.where("userId").equals(userId).delete();
+            await db.wardrobeCategories.bulkPut(
+              change.categories.flatMap((row) =>
+                typeof row.id === "string" ? [{ userId, id: row.id, row }] : [],
+              ),
+            );
+          }
+          if (change.sync) {
+            const current = await db.wardrobeSync.get(userId);
+            await db.wardrobeSync.put({
+              userId,
+              cursor: null,
+              reconciledAt: null,
+              syncedAt: null,
+              ...current,
+              ...change.sync,
+            });
+          }
+        },
+      );
+    },
+    async readImage(path: string) {
+      assertOpen();
+      const entry = await db.transaction(
+        "r",
+        db.controls,
+        db.wardrobeImages,
+        async () => {
+          await ensureCurrent();
+          return db.wardrobeImages.get([userId, path]);
+        },
+      );
+      if (entry && Date.now() - entry.accessedAt > imageTouchIntervalMs) {
+        void db
+          .transaction("rw", db.controls, db.wardrobeImages, async () => {
+            await ensureCurrent();
+            await db.wardrobeImages.update([userId, path], {
+              accessedAt: Date.now(),
+            });
+          })
+          .catch(() => undefined);
+      }
+      return entry?.blob ?? null;
+    },
+    // Least recently used images are evicted once the per-user budget is hit.
+    async writeImage(path: string, blob: Blob) {
+      assertOpen();
+      await db.transaction("rw", db.controls, db.wardrobeImages, async () => {
+        await ensureCurrent();
+        await db.wardrobeImages.put({
+          userId,
+          path,
+          blob,
+          size: blob.size,
+          accessedAt: Date.now(),
+        });
+        let total = 0;
+        const stale: [string, string][] = [];
+        await db.wardrobeImages
+          .where("[userId+accessedAt]")
+          .between([userId, Dexie.minKey], [userId, Dexie.maxKey])
+          .reverse()
+          .each((image) => {
+            total += image.size;
+            if (total > imageCacheLimitBytes) stale.push([userId, image.path]);
+          });
+        if (stale.length) await db.wardrobeImages.bulkDelete(stale);
+      });
+    },
+    async hasImages(paths: readonly string[]) {
+      assertOpen();
+      const entries = await db.transaction(
+        "r",
+        db.controls,
+        db.wardrobeImages,
+        async () => {
+          await ensureCurrent();
+          return db.wardrobeImages.bulkGet(
+            paths.map((path) => [userId, path] as [string, string]),
+          );
+        },
+      );
+      return entries.map(Boolean);
     },
     async pending() {
       assertOpen();
@@ -266,9 +463,15 @@ export async function openUserCache(
         await flush();
         await db.transaction(
           "rw",
-          db.controls,
-          db.clients,
-          db.mutations,
+          [
+            db.controls,
+            db.clients,
+            db.mutations,
+            db.wardrobeItems,
+            db.wardrobeCategories,
+            db.wardrobeSync,
+            db.wardrobeImages,
+          ],
           async () => {
             await ensureCurrent();
             const pending = db.mutations.where("userId").equals(userId);
@@ -279,6 +482,10 @@ export async function openUserCache(
             }
             await pending.delete();
             await db.clients.delete(userId);
+            await db.wardrobeItems.where("userId").equals(userId).delete();
+            await db.wardrobeCategories.where("userId").equals(userId).delete();
+            await db.wardrobeSync.delete(userId);
+            await db.wardrobeImages.where("userId").equals(userId).delete();
             await db.controls.put({
               userId,
               generation: generation + 1,

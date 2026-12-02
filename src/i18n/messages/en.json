@@ -84,7 +84,9 @@
     "passwordError": "The password could not be changed. Check your current password and ensure the new passwords match and contain at least 8 characters.",
     "copyError": "Copy failed. Select and copy the value manually.",
     "copied": "Copied.",
-    "logoutError": "Sign out could not be completed. Check your connection and try again."
+    "logoutError": "Sign out could not be completed. Check your connection and try again.",
+    "itemCount": "{count, plural, =0 {Your wardrobe has no clothes yet.} one {Your wardrobe has one item.} other {Your wardrobe has # items.}}",
+    "offlineNotice": "You are offline. Account settings are available once you are back online."
   },
   "WardrobeColors": {
     "black": "Black",
@@ -378,6 +380,17 @@
     "added": "Added on {date}",
     "historyLater": "Wear history and outfits containing this item will appear here once those features are available.",
     "attributes": "Details",
-    "itemLabel": "{type}, {colors}"
+    "itemLabel": "{type}, {colors}",
+    "addOnlineOnly": "Adding clothes requires an internet connection.",
+    "deleteOnlineOnly": "Deleting requires an internet connection.",
+    "offlineTitle": "You are offline.",
+    "offlineDescription": "You are viewing the wardrobe saved on this device. Edits and archiving are saved locally and synced when you are back online.",
+    "pendingChanges": "{count, plural, one {One change is waiting to sync.} other {# changes are waiting to sync.}}",
+    "missingImages": "{count, plural, one {One photo is not saved on this device and cannot be shown offline.} other {# photos are not saved on this device and cannot be shown offline.}}",
+    "syncConflict": "“{item}” was also changed on another device while you were offline. Which version do you want to keep?",
+    "keepMine": "Keep my changes",
+    "keepServer": "Keep the saved version",
+    "syncRejected": "Some changes made offline could no longer be saved (the item was deleted or the data was no longer valid) and were discarded.",
+    "dismiss": "Got it"
   }
 }
