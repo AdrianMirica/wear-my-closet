@@ -1,6 +1,10 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
-import { openUserCache } from "../../src/lib/cache/user-cache";
+import {
+  isUserCacheBlocked,
+  openUserCache,
+  resumeUserCache,
+} from "../../src/lib/cache/user-cache";
 
 describe("user cache", () => {
   it("persists and restores queries independently for each user", async () => {
@@ -70,6 +74,38 @@ describe("user cache", () => {
 
   it("rejects a missing user namespace", async () => {
     await expect(openUserCache(" ", vi.fn())).rejects.toThrow("user ID");
+  });
+
+  it("fences stale tabs and blocks reopening until the next authentication", async () => {
+    let notifyInvalidated!: () => void;
+    const invalidated = new Promise<void>((resolve) => {
+      notifyInvalidated = resolve;
+    });
+    const first = await openUserCache("logout-alice", vi.fn());
+    const otherTab = await openUserCache("logout-alice", notifyInvalidated);
+    const bob = await openUserCache("logout-bob", vi.fn());
+    otherTab.queryClient.setQueryData(["items"], ["private"]);
+    await otherTab.flush();
+    await otherTab.enqueue("favorite", { item: "unsynced" });
+    await expect(first.clear({ discardPending: false })).rejects.toThrow(
+      "Pending mutations",
+    );
+    await first.clear({ discardPending: true, blockNewAccess: true });
+    await expect(otherTab.enqueue("favorite", {})).rejects.toThrow();
+    await invalidated;
+    expect(otherTab.queryClient.getQueryData(["items"])).toBeUndefined();
+    expect(await isUserCacheBlocked("logout-alice")).toBe(true);
+    await expect(openUserCache("logout-alice", vi.fn())).rejects.toThrow(
+      "blocked",
+    );
+    await bob.enqueue("favorite", { item: "bob" });
+    expect(await bob.pending()).toHaveLength(1);
+    await resumeUserCache("logout-alice");
+    const reopened = await openUserCache("logout-alice", vi.fn());
+    expect(await reopened.pending()).toEqual([]);
+    expect(reopened.queryClient.getQueryData(["items"])).toBeUndefined();
+    await reopened.clear({ discardPending: false });
+    await bob.clear({ discardPending: true });
   });
 
   it("reports failed persistence instead of treating it as saved", async () => {

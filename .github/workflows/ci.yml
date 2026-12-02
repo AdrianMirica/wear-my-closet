@@ -52,6 +52,44 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Start local Supabase
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/supabase-start.log"' EXIT
+          if ! pnpm exec supabase start >"$RUNNER_TEMP/supabase-start.log" 2>&1; then
+            echo "::error::Local Supabase failed to start; reproduce with pnpm exec supabase start."
+            exit 1
+          fi
+
+      - name: Test profile isolation
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/profile-access.mjs
+
+      - name: Test Auth configuration
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/auth-configuration.mjs
+
+      - name: Test recovery setup
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/recovery-setup.mjs
+
+      - name: Test recovery reservation
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/recovery-reservation.mjs
+
+      - name: Test required password change
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/required-password-change.mjs
+
+      - name: Test recovery endpoint
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/recovery-http.mjs
+
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
 
@@ -60,3 +98,8 @@ jobs:
 
       - name: End-to-end tests
         run: pnpm test:e2e
+
+      - name: Test account browser flow
+        env:
+          SUPABASE_TEST_APP_DIR: ${{ github.workspace }}
+        run: pnpm exec supabase status -o json | node tests/supabase/account-ui.mjs
