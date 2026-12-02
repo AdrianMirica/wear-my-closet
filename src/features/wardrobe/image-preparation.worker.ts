@@ -1,11 +1,23 @@
 /// <reference lib="webworker" />
 
 import {
+  type DominantColor,
+  extractDominantColors,
+  NoVisiblePixelsError,
+} from "./dominant-colors";
+import {
+  maxDisplayDimension,
   maxInputPixels,
   maxPreparedBytes,
   maxPreparedDimension,
+  maxThumbnailDimension,
+  type ImagePreparationErrorCode,
   type ImagePreparationReply,
+  type ImageVariant,
 } from "./image-preparation-contract";
+
+const colorSampleSize = 64;
+const colorSampleRatio = 0.6;
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -187,57 +199,131 @@ async function prepare(file: File): Promise<ImagePreparationReply> {
     if (bitmap.width * bitmap.height > maxInputPixels) {
       return { ok: false, code: "image-dimensions-too-large" };
     }
-    const scale = Math.min(
-      1,
-      maxPreparedDimension / Math.max(bitmap.width, bitmap.height),
-    );
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext("2d");
-    if (!context || typeof canvas.convertToBlob !== "function") {
-      return { ok: false, code: "browser-unsupported" };
-    }
-    context.drawImage(bitmap, 0, 0, width, height);
-    const encoded = await canvas.convertToBlob({
-      type: "image/webp",
-      quality: 0.8,
-    });
-    if (encoded.type !== "image/webp") {
-      return { ok: false, code: "browser-unsupported" };
-    }
-    const encodedBytes = new Uint8Array(await encoded.arrayBuffer());
-    const encodedView = new DataView(encodedBytes.buffer);
-    const chunks = webpChunks(encodedBytes, encodedView);
-    const encodedDimensions = webpDimensions(encodedBytes, encodedView);
-    if (
-      !chunks ||
-      !encodedDimensions ||
-      encodedDimensions.width !== width ||
-      encodedDimensions.height !== height ||
-      chunks.some(({ name, size }) => name === "VP8X" && size < 10)
-    ) {
-      return { ok: false, code: "processing-failed" };
-    }
-    if (
-      chunks.some(
-        ({ name }) => !["VP8X", "VP8 ", "VP8L", "ALPH", "ICCP"].includes(name),
-      )
-    ) {
-      return { ok: false, code: "metadata-present" };
-    }
-    const output = removeIccProfile(encodedBytes, chunks);
-    if (output.byteLength > maxPreparedBytes) {
+    const prepared = await encodeWebp(bitmap, maxPreparedDimension, 0.8);
+    if (!prepared.ok) return prepared;
+    if (prepared.bytes.byteLength > maxPreparedBytes) {
       return { ok: false, code: "output-too-large" };
     }
-    const image = new Blob([output], { type: "image/webp" });
-    const digest = await self.crypto.subtle.digest("SHA-256", output);
+    const display = await encodeWebp(bitmap, maxDisplayDimension, 0.8);
+    if (!display.ok) return display;
+    const thumbnail = await encodeWebp(bitmap, maxThumbnailDimension, 0.75);
+    if (!thumbnail.ok) return thumbnail;
+    const digest = await self.crypto.subtle.digest("SHA-256", prepared.bytes);
     const sha256 = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join("");
-    return { ok: true, result: { image, width, height, sha256 } };
+    return {
+      ok: true,
+      result: {
+        image: prepared.blob,
+        width: prepared.width,
+        height: prepared.height,
+        sha256,
+        display: variant(display),
+        thumbnail: variant(thumbnail),
+        colors: sampleColors(bitmap),
+      },
+    };
   } finally {
     bitmap.close();
+  }
+}
+
+type Encoded =
+  | {
+      ok: true;
+      bytes: Uint8Array<ArrayBuffer>;
+      blob: Blob;
+      width: number;
+      height: number;
+    }
+  | { ok: false; code: ImagePreparationErrorCode };
+
+function variant({
+  blob,
+  width,
+  height,
+}: Extract<Encoded, { ok: true }>): ImageVariant {
+  return { image: blob, width, height };
+}
+
+async function encodeWebp(
+  bitmap: ImageBitmap,
+  maxDimension: number,
+  quality: number,
+): Promise<Encoded> {
+  const scale = Math.min(
+    1,
+    maxDimension / Math.max(bitmap.width, bitmap.height),
+  );
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext("2d");
+  if (!context || typeof canvas.convertToBlob !== "function") {
+    return { ok: false, code: "browser-unsupported" };
+  }
+  context.drawImage(bitmap, 0, 0, width, height);
+  const encoded = await canvas.convertToBlob({ type: "image/webp", quality });
+  if (encoded.type !== "image/webp") {
+    return { ok: false, code: "browser-unsupported" };
+  }
+  const encodedBytes = new Uint8Array(await encoded.arrayBuffer());
+  const encodedView = new DataView(encodedBytes.buffer);
+  const chunks = webpChunks(encodedBytes, encodedView);
+  const encodedDimensions = webpDimensions(encodedBytes, encodedView);
+  if (
+    !chunks ||
+    !encodedDimensions ||
+    encodedDimensions.width !== width ||
+    encodedDimensions.height !== height ||
+    chunks.some(({ name, size }) => name === "VP8X" && size < 10)
+  ) {
+    return { ok: false, code: "processing-failed" };
+  }
+  if (
+    chunks.some(
+      ({ name }) => !["VP8X", "VP8 ", "VP8L", "ALPH", "ICCP"].includes(name),
+    )
+  ) {
+    return { ok: false, code: "metadata-present" };
+  }
+  const bytes = removeIccProfile(encodedBytes, chunks);
+  return {
+    ok: true,
+    bytes,
+    blob: new Blob([bytes], { type: "image/webp" }),
+    width,
+    height,
+  };
+}
+
+// Without background removal, the garment is usually centred, so colours are
+// sampled from the central area to reduce the influence of the background.
+function sampleColors(bitmap: ImageBitmap): DominantColor[] | null {
+  const canvas = new OffscreenCanvas(colorSampleSize, colorSampleSize);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  const cropWidth = bitmap.width * colorSampleRatio;
+  const cropHeight = bitmap.height * colorSampleRatio;
+  context.drawImage(
+    bitmap,
+    (bitmap.width - cropWidth) / 2,
+    (bitmap.height - cropHeight) / 2,
+    cropWidth,
+    cropHeight,
+    0,
+    0,
+    colorSampleSize,
+    colorSampleSize,
+  );
+  try {
+    return extractDominantColors(
+      context.getImageData(0, 0, colorSampleSize, colorSampleSize).data,
+    );
+  } catch (error) {
+    if (error instanceof NoVisiblePixelsError) return null;
+    throw error;
   }
 }
 

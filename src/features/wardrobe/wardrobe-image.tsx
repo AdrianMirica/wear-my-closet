@@ -1,0 +1,144 @@
+"use client";
+
+import { ImageOff } from "lucide-react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import { downloadImage } from "./wardrobe-store";
+import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+
+type Supabase = ReturnType<typeof createSupabaseBrowserClient>;
+
+type ImageCache = {
+  load(path: string): Promise<string>;
+};
+
+const ImageCacheContext = createContext<ImageCache | null>(null);
+
+// Object URLs live only while the signed-in wardrobe is mounted. Paths contain
+// the owner and an immutable image version, so entries never go stale.
+export function WardrobeImageProvider({
+  supabase,
+  children,
+}: {
+  supabase: Supabase;
+  children: ReactNode;
+}) {
+  const urls = useRef(new Map<string, Promise<string>>());
+  const cache = useMemo<ImageCache>(
+    () => ({
+      load(path) {
+        let pending = urls.current.get(path);
+        if (!pending) {
+          pending = downloadImage(supabase, path).then((blob) =>
+            URL.createObjectURL(blob),
+          );
+          pending.catch(() => urls.current.delete(path));
+          urls.current.set(path, pending);
+        }
+        return pending;
+      },
+    }),
+    [supabase],
+  );
+  useEffect(() => {
+    const entries = urls.current;
+    return () => {
+      for (const pending of entries.values()) {
+        void pending.then(URL.revokeObjectURL, () => undefined);
+      }
+      entries.clear();
+    };
+  }, []);
+  return (
+    <ImageCacheContext.Provider value={cache}>
+      {children}
+    </ImageCacheContext.Provider>
+  );
+}
+
+export function WardrobeImage({
+  path,
+  alt,
+  className,
+  errorLabel,
+  eager = false,
+}: {
+  path: string;
+  alt: string;
+  className?: string;
+  errorLabel: string;
+  eager?: boolean;
+}) {
+  const cache = useContext(ImageCacheContext);
+  const frame = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(eager);
+  const [state, setState] = useState<{
+    path: string;
+    url: string | null;
+    failed: boolean;
+  }>({ path, url: null, failed: false });
+
+  useEffect(() => {
+    if (visible || !frame.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "300px" },
+    );
+    observer.observe(frame.current);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible || !cache) return;
+    let active = true;
+    cache.load(path).then(
+      (url) => {
+        if (active) setState({ path, url, failed: false });
+      },
+      () => {
+        if (active) setState({ path, url: null, failed: true });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [cache, path, visible]);
+
+  const current = state.path === path ? state : null;
+  return (
+    <div
+      className={cn("bg-muted relative overflow-hidden", className)}
+      ref={frame}
+    >
+      {current?.url ? (
+        // eslint-disable-next-line @next/next/no-img-element -- private blob URLs cannot use the image optimizer
+        <img
+          alt={alt}
+          className="size-full object-cover"
+          decoding="async"
+          src={current.url}
+        />
+      ) : current?.failed ? (
+        <div className="text-muted-foreground flex size-full flex-col items-center justify-center gap-1 p-2 text-center text-xs">
+          <ImageOff aria-hidden className="size-5" />
+          {errorLabel}
+        </div>
+      ) : (
+        <div aria-hidden className="size-full animate-pulse" />
+      )}
+    </div>
+  );
+}

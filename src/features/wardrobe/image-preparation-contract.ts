@@ -1,3 +1,5 @@
+import type { DominantColor } from "./dominant-colors";
+
 export const acceptedImageTypes = [
   "image/jpeg",
   "image/png",
@@ -7,6 +9,8 @@ export const maxInputBytes = 25 * 1024 * 1024;
 export const maxInputPixels = 64_000_000;
 export const maxPreparedBytes = 4 * 1024 * 1024;
 export const maxPreparedDimension = 1600;
+export const maxDisplayDimension = 1200;
+export const maxThumbnailDimension = 400;
 
 export type ImagePreparationErrorCode =
   | "empty-image"
@@ -20,11 +24,13 @@ export type ImagePreparationErrorCode =
   | "metadata-present"
   | "processing-failed";
 
-export type PreparedImage = {
-  image: Blob;
-  width: number;
-  height: number;
+export type ImageVariant = { image: Blob; width: number; height: number };
+
+export type PreparedImage = ImageVariant & {
   sha256: string;
+  display: ImageVariant;
+  thumbnail: ImageVariant;
+  colors: DominantColor[] | null;
 };
 
 export type ImagePreparationReply =

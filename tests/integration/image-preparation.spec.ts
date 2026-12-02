@@ -124,13 +124,21 @@ test("orients and resizes a photo, strips GPS metadata and hashes the result", a
       new File([jpeg], "unrotated.jpg", { type: "image/jpeg" }),
     );
     const output = new Uint8Array(await first.image.arrayBuffer());
-    const outputView = new DataView(output.buffer);
-    const chunks: string[] = [];
-    for (let offset = 12; offset + 8 <= output.length;) {
-      chunks.push(String.fromCharCode(...output.subarray(offset, offset + 4)));
-      const size = outputView.getUint32(offset + 4, true);
-      offset += 8 + size + (size % 2);
-    }
+    const readChunks = (bytes: Uint8Array) => {
+      const view = new DataView(bytes.buffer);
+      const found: string[] = [];
+      for (let offset = 12; offset + 8 <= bytes.length;) {
+        found.push(String.fromCharCode(...bytes.subarray(offset, offset + 4)));
+        const size = view.getUint32(offset + 4, true);
+        offset += 8 + size + (size % 2);
+      }
+      return found;
+    };
+    const chunks = readChunks(output);
+    const variantChunks = [
+      ...readChunks(new Uint8Array(await first.display.image.arrayBuffer())),
+      ...readChunks(new Uint8Array(await first.thumbnail.image.arrayBuffer())),
+    ];
     const bitmap = await createImageBitmap(first.image);
     const preview = document.createElement("canvas");
     preview.width = bitmap.width;
@@ -152,6 +160,20 @@ test("orients and resizes a photo, strips GPS metadata and hashes the result", a
       differentSha256: unrotated.sha256,
       output: Array.from(output),
       chunks,
+      variantChunks,
+      display: [
+        first.display.width,
+        first.display.height,
+        first.display.image.type,
+      ],
+      thumbnail: [
+        first.thumbnail.width,
+        first.thumbnail.height,
+        first.thumbnail.image.type,
+      ],
+      colors: first.colors?.map(
+        (color: { paletteKey: string }) => color.paletteKey,
+      ),
       top,
       bottom,
     };
@@ -163,6 +185,12 @@ test("orients and resizes a photo, strips GPS metadata and hashes the result", a
   expect(result.chunks).not.toContain("EXIF");
   expect(result.chunks).not.toContain("XMP ");
   expect(result.chunks).not.toContain("ICCP");
+  expect(result.display).toEqual([600, 1200, "image/webp"]);
+  expect(result.thumbnail).toEqual([200, 400, "image/webp"]);
+  for (const chunk of ["EXIF", "XMP ", "ICCP"]) {
+    expect(result.variantChunks).not.toContain(chunk);
+  }
+  expect(result.colors?.toSorted()).toEqual(["blue", "red"]);
   expect(result.sha256).toBe(
     createHash("sha256").update(Buffer.from(result.output)).digest("hex"),
   );

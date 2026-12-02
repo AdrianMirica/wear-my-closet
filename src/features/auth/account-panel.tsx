@@ -11,6 +11,7 @@ import {
   resumeUserCache,
 } from "@/lib/cache/user-cache";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { WardrobePanel } from "@/features/wardrobe/wardrobe-panel";
 
 type View =
   | "loading"
@@ -116,6 +117,7 @@ function AccountFlow() {
   const [message, setMessage] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
+  const [userId, setUserId] = useState<string | null>(null);
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [temporaryPassword, setTemporaryPassword] = useState<string | null>(
     null,
@@ -196,6 +198,7 @@ function AccountFlow() {
         }
         if (session) {
           setEmail(session.user.email ?? "");
+          setUserId(session.user.id);
           void refreshState();
         } else {
           stateRevision.current++;
@@ -669,60 +672,118 @@ function AccountFlow() {
   );
 
   return (
-    <Panel>
-      <div aria-busy={busy} className="grid gap-5">
-        <h2 className="text-2xl font-semibold tracking-tight">
-          {t(
-            view === "signup"
-              ? "signupTitle"
-              : view === "recover"
-                ? "recoverTitle"
-                : view === "recovered"
-                  ? "recoveredTitle"
-                  : view === "setup"
-                    ? "setupTitle"
-                    : view === "change" || view === "settingsChange"
-                      ? "changeTitle"
-                      : view === "settingsCode"
-                        ? "settingsCodeTitle"
-                        : view === "delete" || view === "deletePending"
-                          ? "deleteTitle"
-                          : view === "deleteResume"
-                            ? "deleteResumeTitle"
-                            : view === "deleted"
-                              ? "deletedTitle"
-                              : view === "changed"
-                                ? "changedTitle"
-                                : view === "ready"
-                                  ? "readyTitle"
-                                  : view === "pending"
-                                    ? "pendingTitle"
-                                    : "loginTitle",
+    <>
+      {view === "ready" && userId && (
+        <WardrobePanel key={userId} supabase={supabase} userId={userId} />
+      )}
+      <Panel>
+        <div aria-busy={busy} className="grid gap-5">
+          <h2 className="text-2xl font-semibold tracking-tight">
+            {t(
+              view === "signup"
+                ? "signupTitle"
+                : view === "recover"
+                  ? "recoverTitle"
+                  : view === "recovered"
+                    ? "recoveredTitle"
+                    : view === "setup"
+                      ? "setupTitle"
+                      : view === "change" || view === "settingsChange"
+                        ? "changeTitle"
+                        : view === "settingsCode"
+                          ? "settingsCodeTitle"
+                          : view === "delete" || view === "deletePending"
+                            ? "deleteTitle"
+                            : view === "deleteResume"
+                              ? "deleteResumeTitle"
+                              : view === "deleted"
+                                ? "deletedTitle"
+                                : view === "changed"
+                                  ? "changedTitle"
+                                  : view === "ready"
+                                    ? "readyTitle"
+                                    : view === "pending"
+                                      ? "pendingTitle"
+                                      : "loginTitle",
+            )}
+          </h2>
+          {message && (
+            <p
+              className={
+                message === "copied"
+                  ? "text-sm"
+                  : "text-destructive text-sm leading-relaxed"
+              }
+              role={message === "copied" ? "status" : "alert"}
+            >
+              {t(message)}
+            </p>
           )}
-        </h2>
-        {message && (
-          <p
-            className={
-              message === "copied"
-                ? "text-sm"
-                : "text-destructive text-sm leading-relaxed"
-            }
-            role={message === "copied" ? "status" : "alert"}
-          >
-            {t(message)}
-          </p>
-        )}
-        {view === "loading" && (
-          <p className="text-muted-foreground text-sm" role="status">
-            {t("loading")}
-          </p>
-        )}
-        {(view === "login" || view === "signup") && (
-          <>
+          {view === "loading" && (
+            <p className="text-muted-foreground text-sm" role="status">
+              {t("loading")}
+            </p>
+          )}
+          {(view === "login" || view === "signup") && (
+            <>
+              <form
+                className="grid gap-4"
+                onSubmit={(event) => void authenticate(event)}
+              >
+                <Field
+                  autoComplete="email"
+                  defaultValue={email}
+                  label={t("email")}
+                  name="email"
+                  type="email"
+                />
+                <Field
+                  autoComplete={
+                    view === "login" ? "current-password" : "new-password"
+                  }
+                  label={t("password")}
+                  minLength={8}
+                  name="password"
+                  type="password"
+                />
+                <Button
+                  className="min-h-11 w-full"
+                  disabled={busy}
+                  type="submit"
+                >
+                  {view === "login" ? t("login") : t("signup")}
+                </Button>
+              </form>
+              <div className="flex flex-wrap gap-x-5 gap-y-2">
+                <Button
+                  className="h-auto p-0"
+                  onClick={() =>
+                    navigate(view === "login" ? "signup" : "login")
+                  }
+                  type="button"
+                  variant="link"
+                >
+                  {view === "login" ? t("showSignup") : t("showLogin")}
+                </Button>
+                <Button
+                  className="h-auto p-0"
+                  onClick={() => navigate("recover")}
+                  type="button"
+                  variant="link"
+                >
+                  {t("forgotPassword")}
+                </Button>
+              </div>
+            </>
+          )}
+          {view === "recover" && (
             <form
               className="grid gap-4"
-              onSubmit={(event) => void authenticate(event)}
+              onSubmit={(event) => void recover(event)}
             >
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t("recoverDescription")}
+              </p>
               <Field
                 autoComplete="email"
                 defaultValue={email}
@@ -730,397 +791,350 @@ function AccountFlow() {
                 name="email"
                 type="email"
               />
+              <Field autoComplete="off" label={t("recoveryCode")} name="code" />
+              <Button className="min-h-11 w-full" disabled={busy} type="submit">
+                {t("recoverAction")}
+              </Button>
+              <Button
+                onClick={() => navigate("login")}
+                type="button"
+                variant="link"
+              >
+                {t("backToLogin")}
+              </Button>
+            </form>
+          )}
+          {view === "recovered" && temporaryPassword && (
+            <div className="grid gap-4">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t("temporaryDescription")}
+              </p>
+              <output className="bg-muted block rounded-lg p-4 font-mono text-sm break-all">
+                {temporaryPassword}
+              </output>
+              <Button
+                onClick={() => void copy(temporaryPassword)}
+                type="button"
+                variant="outline"
+              >
+                {t("copy")}
+              </Button>
+              <Button
+                onClick={() => {
+                  setTemporaryPassword(null);
+                  navigate("login");
+                }}
+                type="button"
+              >
+                {t("continueToLogin")}
+              </Button>
+            </div>
+          )}
+          {view === "setup" && (
+            <div className="grid gap-4">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t("setupDescription")}
+              </p>
+              {codeDisplay}
+              {!recoveryCode ? (
+                <Button
+                  disabled={busy}
+                  onClick={() => void generateCode()}
+                  type="button"
+                >
+                  {t("generateCode")}
+                </Button>
+              ) : (
+                <Button
+                  disabled={busy || !saved}
+                  onClick={() => void confirmCode()}
+                  type="button"
+                >
+                  {t("confirmCode")}
+                </Button>
+              )}
+            </div>
+          )}
+          {(view === "change" || view === "settingsChange") && (
+            <form
+              className="grid gap-4"
+              onSubmit={(event) => void changePassword(event)}
+            >
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t(
+                  view === "change"
+                    ? "changeDescription"
+                    : "settingsChangeDescription",
+                )}
+              </p>
               <Field
-                autoComplete={
-                  view === "login" ? "current-password" : "new-password"
-                }
-                label={t("password")}
+                autoComplete="current-password"
+                label={t("currentPassword")}
+                name="currentPassword"
+                type="password"
+              />
+              <Field
+                autoComplete="new-password"
+                label={t("newPassword")}
                 minLength={8}
+                name="newPassword"
+                type="password"
+              />
+              <Field
+                autoComplete="new-password"
+                label={t("confirmPassword")}
+                minLength={8}
+                name="confirmPassword"
+                type="password"
+              />
+              <Button className="min-h-11 w-full" disabled={busy} type="submit">
+                {t("changeAction")}
+              </Button>
+              {view === "settingsChange" && (
+                <Button
+                  onClick={() => navigate("ready")}
+                  type="button"
+                  variant="link"
+                >
+                  {t("backToAccount")}
+                </Button>
+              )}
+            </form>
+          )}
+          {view === "settingsCode" && (
+            <form
+              className="grid gap-4"
+              onSubmit={(event) => void rotateCode(event)}
+            >
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t("settingsCodeDescription")}
+              </p>
+              <Field
+                autoComplete="current-password"
+                label={t("currentPassword")}
                 name="password"
                 type="password"
               />
               <Button className="min-h-11 w-full" disabled={busy} type="submit">
-                {view === "login" ? t("login") : t("signup")}
+                {t("regenerateCode")}
+              </Button>
+              <Button
+                onClick={() => navigate("ready")}
+                type="button"
+                variant="link"
+              >
+                {t("backToAccount")}
               </Button>
             </form>
-            <div className="flex flex-wrap gap-x-5 gap-y-2">
-              <Button
-                className="h-auto p-0"
-                onClick={() => navigate(view === "login" ? "signup" : "login")}
-                type="button"
-                variant="link"
-              >
-                {view === "login" ? t("showSignup") : t("showLogin")}
-              </Button>
-              <Button
-                className="h-auto p-0"
-                onClick={() => navigate("recover")}
-                type="button"
-                variant="link"
-              >
-                {t("forgotPassword")}
-              </Button>
-            </div>
-          </>
-        )}
-        {view === "recover" && (
-          <form
-            className="grid gap-4"
-            onSubmit={(event) => void recover(event)}
-          >
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t("recoverDescription")}
-            </p>
-            <Field
-              autoComplete="email"
-              defaultValue={email}
-              label={t("email")}
-              name="email"
-              type="email"
-            />
-            <Field autoComplete="off" label={t("recoveryCode")} name="code" />
-            <Button className="min-h-11 w-full" disabled={busy} type="submit">
-              {t("recoverAction")}
-            </Button>
-            <Button
-              onClick={() => navigate("login")}
-              type="button"
-              variant="link"
+          )}
+          {(view === "delete" || view === "deletePending") && (
+            <form
+              className="grid gap-4"
+              onSubmit={(event) => void deleteAccount(event)}
             >
-              {t("backToLogin")}
-            </Button>
-          </form>
-        )}
-        {view === "recovered" && temporaryPassword && (
-          <div className="grid gap-4">
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t("temporaryDescription")}
-            </p>
-            <output className="bg-muted block rounded-lg p-4 font-mono text-sm break-all">
-              {temporaryPassword}
-            </output>
-            <Button
-              onClick={() => void copy(temporaryPassword)}
-              type="button"
-              variant="outline"
-            >
-              {t("copy")}
-            </Button>
-            <Button
-              onClick={() => {
-                setTemporaryPassword(null);
-                navigate("login");
-              }}
-              type="button"
-            >
-              {t("continueToLogin")}
-            </Button>
-          </div>
-        )}
-        {view === "setup" && (
-          <div className="grid gap-4">
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t("setupDescription")}
-            </p>
-            {codeDisplay}
-            {!recoveryCode ? (
-              <Button
-                disabled={busy}
-                onClick={() => void generateCode()}
-                type="button"
-              >
-                {t("generateCode")}
-              </Button>
-            ) : (
-              <Button
-                disabled={busy || !saved}
-                onClick={() => void confirmCode()}
-                type="button"
-              >
-                {t("confirmCode")}
-              </Button>
-            )}
-          </div>
-        )}
-        {(view === "change" || view === "settingsChange") && (
-          <form
-            className="grid gap-4"
-            onSubmit={(event) => void changePassword(event)}
-          >
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t(
-                view === "change"
-                  ? "changeDescription"
-                  : "settingsChangeDescription",
-              )}
-            </p>
-            <Field
-              autoComplete="current-password"
-              label={t("currentPassword")}
-              name="currentPassword"
-              type="password"
-            />
-            <Field
-              autoComplete="new-password"
-              label={t("newPassword")}
-              minLength={8}
-              name="newPassword"
-              type="password"
-            />
-            <Field
-              autoComplete="new-password"
-              label={t("confirmPassword")}
-              minLength={8}
-              name="confirmPassword"
-              type="password"
-            />
-            <Button className="min-h-11 w-full" disabled={busy} type="submit">
-              {t("changeAction")}
-            </Button>
-            {view === "settingsChange" && (
-              <Button
-                onClick={() => navigate("ready")}
-                type="button"
-                variant="link"
-              >
-                {t("backToAccount")}
-              </Button>
-            )}
-          </form>
-        )}
-        {view === "settingsCode" && (
-          <form
-            className="grid gap-4"
-            onSubmit={(event) => void rotateCode(event)}
-          >
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t("settingsCodeDescription")}
-            </p>
-            <Field
-              autoComplete="current-password"
-              label={t("currentPassword")}
-              name="password"
-              type="password"
-            />
-            <Button className="min-h-11 w-full" disabled={busy} type="submit">
-              {t("regenerateCode")}
-            </Button>
-            <Button
-              onClick={() => navigate("ready")}
-              type="button"
-              variant="link"
-            >
-              {t("backToAccount")}
-            </Button>
-          </form>
-        )}
-        {(view === "delete" || view === "deletePending") && (
-          <form
-            className="grid gap-4"
-            onSubmit={(event) => void deleteAccount(event)}
-          >
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t(
-                view === "delete"
-                  ? "deleteDescription"
-                  : "deletePendingDescription",
-              )}
-            </p>
-            <Field
-              autoComplete="current-password"
-              label={t("currentPassword")}
-              name="password"
-              type="password"
-            />
-            <label className="flex items-start gap-3 text-sm leading-relaxed">
-              <input
-                checked={deleteConfirmed}
-                className="accent-primary mt-1 size-4"
-                onChange={(event) => setDeleteConfirmed(event.target.checked)}
-                type="checkbox"
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t(
+                  view === "delete"
+                    ? "deleteDescription"
+                    : "deletePendingDescription",
+                )}
+              </p>
+              <Field
+                autoComplete="current-password"
+                label={t("currentPassword")}
+                name="password"
+                type="password"
               />
-              {t("deleteConfirmation")}
-            </label>
-            <Button
-              className="min-h-11 w-full"
-              disabled={busy || !deleteConfirmed}
-              type="submit"
-            >
-              {t("deleteAction")}
-            </Button>
-            {view === "delete" && (
+              <label className="flex items-start gap-3 text-sm leading-relaxed">
+                <input
+                  checked={deleteConfirmed}
+                  className="accent-primary mt-1 size-4"
+                  onChange={(event) => setDeleteConfirmed(event.target.checked)}
+                  type="checkbox"
+                />
+                {t("deleteConfirmation")}
+              </label>
               <Button
-                onClick={() => navigate("ready")}
-                type="button"
-                variant="link"
+                className="min-h-11 w-full"
+                disabled={busy || !deleteConfirmed}
+                type="submit"
               >
-                {t("backToAccount")}
+                {t("deleteAction")}
               </Button>
-            )}
-          </form>
-        )}
-        {view === "deleteResume" && (
-          <div className="grid gap-4">
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t(
-                deletionExpired
-                  ? "deleteExpiredDescription"
-                  : "deleteResumeDescription",
+              {view === "delete" && (
+                <Button
+                  onClick={() => navigate("ready")}
+                  type="button"
+                  variant="link"
+                >
+                  {t("backToAccount")}
+                </Button>
               )}
-            </p>
-            {deletionExpired ? (
-              <Button
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  setMessage(null);
-                  try {
-                    const signedOut = await supabase.auth.signOut({
-                      scope: "local",
-                    });
-                    if (signedOut.error) throw signedOut.error;
-                    sessionStorage.removeItem(deletionStorageKey);
-                    setDeletionToken(null);
-                    setDeletionExpired(false);
-                    setView("login");
-                  } catch {
-                    setMessage("logoutError");
-                  } finally {
+            </form>
+          )}
+          {view === "deleteResume" && (
+            <div className="grid gap-4">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t(
+                  deletionExpired
+                    ? "deleteExpiredDescription"
+                    : "deleteResumeDescription",
+                )}
+              </p>
+              {deletionExpired ? (
+                <Button
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setMessage(null);
+                    try {
+                      const signedOut = await supabase.auth.signOut({
+                        scope: "local",
+                      });
+                      if (signedOut.error) throw signedOut.error;
+                      sessionStorage.removeItem(deletionStorageKey);
+                      setDeletionToken(null);
+                      setDeletionExpired(false);
+                      setView("login");
+                    } catch {
+                      setMessage("logoutError");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  type="button"
+                >
+                  {t("backToLogin")}
+                </Button>
+              ) : (
+                <Button
+                  disabled={busy || !deletionToken}
+                  onClick={async () => {
+                    if (!deletionToken) return;
+                    setBusy(true);
+                    setMessage(null);
+                    await executeDeletion(deletionToken);
                     setBusy(false);
-                  }
+                  }}
+                  type="button"
+                >
+                  {t("retry")}
+                </Button>
+              )}
+            </div>
+          )}
+          {view === "deleted" && (
+            <div className="grid gap-4">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t("deletedDescription")}
+              </p>
+              <Button
+                onClick={() => {
+                  showingDeleted.current = false;
+                  navigate("login");
                 }}
                 type="button"
+                variant="outline"
               >
                 {t("backToLogin")}
               </Button>
-            ) : (
+            </div>
+          )}
+          {view === "changed" && (
+            <div className="grid gap-4">
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                {t("changedDescription")}
+              </p>
+              {codeDisplay}
               <Button
-                disabled={busy || !deletionToken}
-                onClick={async () => {
-                  if (!deletionToken) return;
-                  setBusy(true);
-                  setMessage(null);
-                  await executeDeletion(deletionToken);
-                  setBusy(false);
+                disabled={!saved}
+                onClick={() => {
+                  showingChangedCode.current = false;
+                  navigate("login");
                 }}
                 type="button"
               >
-                {t("retry")}
+                {t("continueToLogin")}
               </Button>
-            )}
-          </div>
-        )}
-        {view === "deleted" && (
-          <div className="grid gap-4">
+            </div>
+          )}
+          {view === "pending" && (
             <p className="text-muted-foreground text-sm leading-relaxed">
-              {t("deletedDescription")}
+              {t("pendingDescription")}
             </p>
+          )}
+          {view === "ready" && (
+            <div className="grid gap-4">
+              <p className="text-muted-foreground text-sm">
+                {t("signedIn", { email })}
+              </p>
+              <ProfileSettings supabase={supabase} />
+              <details className="border-border border-t pt-4">
+                <summary className="focus-visible:outline-ring cursor-pointer rounded-sm text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2">
+                  {t("securityTitle")}
+                </summary>
+                <div className="mt-4 grid gap-2">
+                  <Button
+                    onClick={() => navigate("settingsChange")}
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("securityPassword")}
+                  </Button>
+                  <Button
+                    onClick={() => navigate("settingsCode")}
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("regenerateCode")}
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setDeleteConfirmed(false);
+                      navigate("delete");
+                    }}
+                    type="button"
+                    variant="outline"
+                  >
+                    {t("deleteAction")}
+                  </Button>
+                </div>
+              </details>
+              <Button
+                disabled={busy}
+                onClick={() => void logout()}
+                type="button"
+                variant="outline"
+              >
+                {t("logout")}
+              </Button>
+            </div>
+          )}
+          {view === "error" && (
             <Button
-              onClick={() => {
-                showingDeleted.current = false;
-                navigate("login");
-              }}
+              disabled={busy}
+              onClick={() => void refreshState()}
               type="button"
               variant="outline"
             >
-              {t("backToLogin")}
+              {t("retry")}
             </Button>
-          </div>
-        )}
-        {view === "changed" && (
-          <div className="grid gap-4">
-            <p className="text-muted-foreground text-sm leading-relaxed">
-              {t("changedDescription")}
-            </p>
-            {codeDisplay}
-            <Button
-              disabled={!saved}
-              onClick={() => {
-                showingChangedCode.current = false;
-                navigate("login");
-              }}
-              type="button"
-            >
-              {t("continueToLogin")}
-            </Button>
-          </div>
-        )}
-        {view === "pending" && (
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("pendingDescription")}
-          </p>
-        )}
-        {view === "ready" && (
-          <div className="grid gap-4">
-            <p className="text-muted-foreground text-sm">
-              {t("signedIn", { email })}
-            </p>
-            <ProfileSettings supabase={supabase} />
-            <details className="border-border border-t pt-4">
-              <summary className="focus-visible:outline-ring cursor-pointer rounded-sm text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2">
-                {t("securityTitle")}
-              </summary>
-              <div className="mt-4 grid gap-2">
-                <Button
-                  onClick={() => navigate("settingsChange")}
-                  type="button"
-                  variant="outline"
-                >
-                  {t("securityPassword")}
-                </Button>
-                <Button
-                  onClick={() => navigate("settingsCode")}
-                  type="button"
-                  variant="outline"
-                >
-                  {t("regenerateCode")}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setDeleteConfirmed(false);
-                    navigate("delete");
-                  }}
-                  type="button"
-                  variant="outline"
-                >
-                  {t("deleteAction")}
-                </Button>
-              </div>
-            </details>
+          )}
+          {(view === "setup" ||
+            view === "change" ||
+            view === "pending" ||
+            view === "deletePending") && (
             <Button
               disabled={busy}
               onClick={() => void logout()}
               type="button"
-              variant="outline"
+              variant="link"
             >
               {t("logout")}
             </Button>
-          </div>
-        )}
-        {view === "error" && (
-          <Button
-            disabled={busy}
-            onClick={() => void refreshState()}
-            type="button"
-            variant="outline"
-          >
-            {t("retry")}
-          </Button>
-        )}
-        {(view === "setup" ||
-          view === "change" ||
-          view === "pending" ||
-          view === "deletePending") && (
-          <Button
-            disabled={busy}
-            onClick={() => void logout()}
-            type="button"
-            variant="link"
-          >
-            {t("logout")}
-          </Button>
-        )}
-      </div>
-    </Panel>
+          )}
+        </div>
+      </Panel>
+    </>
   );
 }
