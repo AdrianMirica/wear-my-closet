@@ -191,7 +191,15 @@ async function prepare(file: File): Promise<ImagePreparationReply> {
 
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    // Decoding straight to a smaller size keeps phones within their memory
+    // limits. Only the width is given, so the aspect ratio holds whether the
+    // browser applies the EXIF rotation before or after resizing.
+    bitmap = await createImageBitmap(file, {
+      imageOrientation: "from-image",
+      ...(Math.min(dimensions.width, dimensions.height) > maxPreparedDimension
+        ? { resizeWidth: maxPreparedDimension, resizeQuality: "high" }
+        : {}),
+    });
   } catch {
     return { ok: false, code: "invalid-image" };
   }
@@ -247,6 +255,36 @@ function variant({
   return { image: blob, width, height };
 }
 
+let nativeWebp: Promise<boolean> | undefined;
+
+// Safari cannot encode WebP from a canvas and silently returns PNG instead.
+function canEncodeWebp() {
+  if (!nativeWebp) {
+    const probe = new OffscreenCanvas(1, 1);
+    probe.getContext("2d");
+    nativeWebp = probe.convertToBlob({ type: "image/webp" }).then(
+      (blob) => blob.type === "image/webp",
+      () => false,
+    );
+  }
+  return nativeWebp;
+}
+
+// The WebAssembly encoder is only downloaded by browsers without native WebP.
+async function encodeWithLibwebp(
+  image: ImageData,
+  quality: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  try {
+    const { default: encode } = await import("@jsquash/webp/encode");
+    return new Uint8Array(
+      await encode(image, { quality: Math.round(quality * 100) }),
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function encodeWebp(
   bitmap: ImageBitmap,
   maxDimension: number,
@@ -264,11 +302,21 @@ async function encodeWebp(
     return { ok: false, code: "browser-unsupported" };
   }
   context.drawImage(bitmap, 0, 0, width, height);
-  const encoded = await canvas.convertToBlob({ type: "image/webp", quality });
-  if (encoded.type !== "image/webp") {
-    return { ok: false, code: "browser-unsupported" };
+  let encodedBytes: Uint8Array<ArrayBuffer>;
+  if (await canEncodeWebp()) {
+    const encoded = await canvas.convertToBlob({ type: "image/webp", quality });
+    if (encoded.type !== "image/webp") {
+      return { ok: false, code: "browser-unsupported" };
+    }
+    encodedBytes = new Uint8Array(await encoded.arrayBuffer());
+  } else {
+    const encoded = await encodeWithLibwebp(
+      context.getImageData(0, 0, width, height),
+      quality,
+    );
+    if (!encoded) return { ok: false, code: "browser-unsupported" };
+    encodedBytes = encoded;
   }
-  const encodedBytes = new Uint8Array(await encoded.arrayBuffer());
   const encodedView = new DataView(encodedBytes.buffer);
   const chunks = webpChunks(encodedBytes, encodedView);
   const encodedDimensions = webpDimensions(encodedBytes, encodedView);

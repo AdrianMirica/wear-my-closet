@@ -18,6 +18,7 @@
     "test:e2e": "playwright test tests/e2e"
   },
   "dependencies": {
+    "@jsquash/webp": "1.5.0",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "@tanstack/react-query": "^5.108.4",

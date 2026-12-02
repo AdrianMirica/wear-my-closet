@@ -7,6 +7,18 @@ let clientBundle: string;
 let workerBundle: string;
 let colorsBundle: string;
 
+// Mimics Safari, which returns PNG when a canvas is asked for WebP.
+const withoutNativeWebp = `{
+  const convertToBlob = OffscreenCanvas.prototype.convertToBlob;
+  OffscreenCanvas.prototype.convertToBlob = function (options) {
+    return convertToBlob.call(
+      this,
+      options?.type === "image/webp" ? { type: "image/png" } : options,
+    );
+  };
+}
+`;
+
 test.beforeAll(async () => {
   const [client, worker, colors] = await Promise.all([
     build({
@@ -60,14 +72,14 @@ test("orients and resizes a photo, strips GPS metadata and hashes the result", a
     const url = "/__test-image-preparation.js";
     const { prepareImage } = await import(url);
     const canvas = document.createElement("canvas");
-    canvas.width = 2400;
-    canvas.height = 1200;
+    canvas.width = 4000;
+    canvas.height = 2000;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Canvas is unavailable");
     context.fillStyle = "#ff0000";
-    context.fillRect(0, 0, 1200, 1200);
+    context.fillRect(0, 0, 2000, 2000);
     context.fillStyle = "#0000ff";
-    context.fillRect(1200, 0, 1200, 1200);
+    context.fillRect(2000, 0, 2000, 2000);
     const jpeg = await new Promise<Blob>((resolveBlob, reject) =>
       canvas.toBlob(
         (blob) =>
@@ -250,6 +262,67 @@ test("accepts PNG and WebP while preserving transparency", async ({ page }) => {
   ]);
 });
 
+test("encodes WebP itself when the browser cannot", async ({ page }) => {
+  await page.route("**/image-preparation.worker.ts", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: withoutNativeWebp + workerBundle,
+    }),
+  );
+  await page.route("**/webp_enc*.wasm", (route) =>
+    route.fulfill({
+      contentType: "application/wasm",
+      path: resolve(
+        "node_modules/@jsquash/webp/codec/enc",
+        new URL(route.request().url()).pathname.split("/").pop()!,
+      ),
+    }),
+  );
+  const result = await page.evaluate(async () => {
+    const url = "/__test-image-preparation.js";
+    const { prepareImage } = await import(url);
+    const canvas = document.createElement("canvas");
+    canvas.width = 3000;
+    canvas.height = 2000;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas is unavailable");
+    context.fillStyle = "#0000ff";
+    context.fillRect(0, 0, 3000, 2000);
+    const jpeg = await new Promise<Blob>((resolveBlob, reject) =>
+      canvas.toBlob(
+        (blob) =>
+          blob ? resolveBlob(blob) : reject(new Error("JPEG encoding failed")),
+        "image/jpeg",
+        0.9,
+      ),
+    );
+    const prepared = await prepareImage(
+      new File([jpeg], "photo.jpg", { type: "image/jpeg" }),
+    );
+    const bytes = new Uint8Array(await prepared.image.arrayBuffer());
+    return {
+      size: [prepared.width, prepared.height],
+      types: [
+        prepared.image,
+        prepared.display.image,
+        prepared.thumbnail.image,
+      ].map((image: Blob) => image.type),
+      riff: String.fromCharCode(...bytes.subarray(0, 4)),
+      webp: String.fromCharCode(...bytes.subarray(8, 12)),
+      colors: prepared.colors?.map(
+        (color: { paletteKey: string }) => color.paletteKey,
+      ),
+    };
+  });
+  expect(result).toEqual({
+    size: [1600, 1067],
+    types: ["image/webp", "image/webp", "image/webp"],
+    riff: "RIFF",
+    webp: "WEBP",
+    colors: ["blue"],
+  });
+});
+
 test("accepts a lossless WebP photo", async ({ page }) => {
   const result = await page.evaluate(async () => {
     const url = "/__test-image-preparation.js";
@@ -319,16 +392,18 @@ test("refuses an encoded image if the browser leaves metadata in it", async ({
     route.fulfill({
       contentType: "text/javascript",
       body: `
-        const encode = OffscreenCanvas.prototype.convertToBlob;
-        OffscreenCanvas.prototype.convertToBlob = async function (options) {
-          const encoded = await encode.call(this, options);
-          const original = new Uint8Array(await encoded.arrayBuffer());
-          const output = new Uint8Array(original.length + 12);
-          output.set(original);
-          output.set([69, 88, 73, 70, 4, 0, 0, 0, 71, 80, 83, 0], original.length);
-          new DataView(output.buffer).setUint32(4, output.length - 8, true);
-          return new Blob([output], { type: "image/webp" });
-        };
+        {
+          const encode = OffscreenCanvas.prototype.convertToBlob;
+          OffscreenCanvas.prototype.convertToBlob = async function (options) {
+            const encoded = await encode.call(this, options);
+            const original = new Uint8Array(await encoded.arrayBuffer());
+            const output = new Uint8Array(original.length + 12);
+            output.set(original);
+            output.set([69, 88, 73, 70, 4, 0, 0, 0, 71, 80, 83, 0], original.length);
+            new DataView(output.buffer).setUint32(4, output.length - 8, true);
+            return new Blob([output], { type: "image/webp" });
+          };
+        }
         ${workerBundle}
       `,
     }),
@@ -360,7 +435,7 @@ for (const { description, setup } of [
     setup: 'Reflect.set(self, "OffscreenCanvas", undefined);',
   },
   {
-    description: "the browser cannot encode WebP",
+    description: "neither the browser nor the fallback can encode WebP",
     setup: `
       OffscreenCanvas.prototype.convertToBlob = async () =>
         new Blob(["not-webp"], { type: "image/png" });
