@@ -90,7 +90,7 @@ async function updatePassword(
 }
 
 export async function POST(request: Request) {
-  if (process.env.ENABLE_PASSWORD_RECOVERY !== "true") {
+  if (process.env.ENABLE_PASSWORD_RECOVERY === "false") {
     return privateResponse("unavailable", 503);
   }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

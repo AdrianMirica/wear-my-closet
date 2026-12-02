@@ -6,7 +6,7 @@ export default async function HomePage({ params }: LocalePageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
   const t = await getTranslations("HomePage");
-  const accountsEnabled = process.env.NEXT_PUBLIC_ENABLE_ACCOUNTS === "true";
+  const accountsEnabled = process.env.NEXT_PUBLIC_ENABLE_ACCOUNTS !== "false";
 
   return (
     <>

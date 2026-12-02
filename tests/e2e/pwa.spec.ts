@@ -134,9 +134,11 @@ test("announces and activates a waiting service worker update", async ({
   });
   await page.goto("/ro");
 
-  await expect(page.getByRole("status")).toContainText(
-    "Este disponibilă o versiune nouă.",
-  );
+  await expect(
+    page.getByRole("status").filter({
+      hasText: "Este disponibilă o versiune nouă.",
+    }),
+  ).toBeVisible();
   await page
     .getByRole("button", { name: "Reîncarcă pentru actualizare" })
     .click();

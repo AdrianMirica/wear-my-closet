@@ -321,7 +321,7 @@ try {
         NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${proxyPort}`,
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
         SUPABASE_SERVICE_ROLE_KEY: serviceKey,
-        ENABLE_PASSWORD_RECOVERY: "true",
+        ENABLE_PASSWORD_RECOVERY: undefined,
       },
       stdio: "ignore",
     },
@@ -737,20 +737,47 @@ try {
   const remainingUser = await createUser();
   const deletingSession = await deleting.user.auth.getSession();
   const deletionAccessToken = deletingSession.data.session.access_token;
-  const deletedImage = `${deleting.id}/${randomUUID()}/${randomUUID()}/thumb.webp`;
-  const keptImage = `${remainingUser.id}/${randomUUID()}/${randomUUID()}/thumb.webp`;
-  const delayedFolder = `${deleting.id}/${randomUUID()}/${randomUUID()}`;
-  const delayedImage = `${delayedFolder}/thumb.webp`;
-  wardrobePaths.push(deletedImage, keptImage, delayedImage);
-  for (const [user, file] of [
-    [deleting, deletedImage],
-    [remainingUser, keptImage],
-  ]) {
-    const uploaded = await user.user.storage
+  const { data: baseCategory, error: categoryError } = await deleting.user
+    .from("category")
+    .select("id")
+    .eq("code", "hat")
+    .single();
+  if (categoryError) throw categoryError;
+  const { data: customCategory, error: customError } = await deleting.user.rpc(
+    "create_custom_category",
+    {
+      base_category_id: baseCategory.id,
+      name: "Synthetic category for deletion",
+    },
+  );
+  if (customError) throw customError;
+  async function createWardrobeItem(account, categoryId) {
+    const id = randomUUID();
+    const version = randomUUID();
+    const file = `${account.id}/${id}/${version}/thumb.webp`;
+    wardrobePaths.push(file);
+    const uploaded = await account.user.storage
       .from(wardrobe)
       .upload(file, wardrobeImage, { contentType: "image/webp" });
     if (uploaded.error) throw uploaded.error;
+    const created = await account.user.from("item").insert({
+      id,
+      category_id: categoryId,
+      colors: [{ paletteKey: "navy", hex: "#101040", percentage: 100 }],
+      seasons: ["winter"],
+      warmth: 3,
+      image_version_id: version,
+      image_is_cutout: true,
+      image_hash: digest(wardrobeImage),
+    });
+    if (created.error) throw created.error;
+    return { id, file };
   }
+  await createWardrobeItem(deleting, customCategory.id);
+  const keptItem = await createWardrobeItem(remainingUser, baseCategory.id);
+  const delayedFolder = `${deleting.id}/${randomUUID()}/${randomUUID()}`;
+  const delayedImage = `${delayedFolder}/thumb.webp`;
+  wardrobePaths.push(delayedImage);
   deletionBucket = `deletion-test-${randomBytes(8).toString("hex")}`;
   const createdBucket = await admin.storage.createBucket(deletionBucket, {
     public: false,
@@ -958,9 +985,22 @@ try {
       and split_part(name, '/', 1) = '${deleting.id}'`),
     "0",
   );
+  assert.equal(
+    database(`select
+      (select count(*) from public.item where owner_id = '${deleting.id}') +
+      (select count(*) from public.category where owner_id = '${deleting.id}')`),
+    "0",
+  );
+  const remainingItem = await remainingUser.user
+    .from("item")
+    .select("id, image_thumb")
+    .eq("id", keptItem.id)
+    .single();
+  if (remainingItem.error) throw remainingItem.error;
+  assert.equal(remainingItem.data.image_thumb, keptItem.file);
   const kept = await remainingUser.user.storage
     .from(wardrobe)
-    .download(keptImage);
+    .download(remainingItem.data.image_thumb);
   if (kept.error) throw kept.error;
   assert.deepEqual(Buffer.from(await kept.data.arrayBuffer()), wardrobeImage);
 

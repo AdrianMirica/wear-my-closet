@@ -64,8 +64,8 @@ try {
     NODE_ENV: production ? "production" : "development",
     NEXT_PUBLIC_SUPABASE_URL: url,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
-    NEXT_PUBLIC_ENABLE_ACCOUNTS: "true",
-    ENABLE_PASSWORD_RECOVERY: "true",
+    NEXT_PUBLIC_ENABLE_ACCOUNTS: undefined,
+    ENABLE_PASSWORD_RECOVERY: undefined,
     SUPABASE_SERVICE_ROLE_KEY: serviceKey,
     GITHUB_SHA: "local-isolated-test",
   };

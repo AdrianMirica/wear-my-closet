@@ -77,7 +77,7 @@ function parseReservation(
 }
 
 export async function POST(request: Request) {
-  if (process.env.ENABLE_PASSWORD_RECOVERY !== "true") {
+  if (process.env.ENABLE_PASSWORD_RECOVERY === "false") {
     return privateResponse("unavailable", 503);
   }
   const address = clientAddress(request);

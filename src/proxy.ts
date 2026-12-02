@@ -8,7 +8,7 @@ const localize = createMiddleware(routing);
 
 export default async function proxy(request: NextRequest) {
   if (
-    process.env.NEXT_PUBLIC_ENABLE_ACCOUNTS !== "true" ||
+    process.env.NEXT_PUBLIC_ENABLE_ACCOUNTS === "false" ||
     !process.env.NEXT_PUBLIC_SUPABASE_URL ||
     !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
   ) {

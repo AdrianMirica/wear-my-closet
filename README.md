@@ -1,6 +1,6 @@
 # Wear My Closet
 
-Wear My Closet is a personal, mobile-first closet app. The current milestone establishes the application foundation; wardrobe features are not implemented yet.
+Wear My Closet is a personal, mobile-first closet app. Accounts support password signup, login, recovery, profile settings, and deletion; user-facing wardrobe features are not implemented yet.
 
 ## Requirements
 
@@ -34,6 +34,36 @@ The Vercel project uses Node 26.x and enables Corepack with
 `ENABLE_EXPERIMENTAL_COREPACK=1` to select the pinned pnpm version. Configure
 environment variables in Vercel, not in the repository.
 
+### Account deployment
+
+Account UI, session refresh, recovery, password changes, recovery-code rotation,
+and deletion are enabled by default. Before building on Vercel, configure:
+
+- `NEXT_PUBLIC_SUPABASE_URL`: the hosted project's URL.
+- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: its public publishable or legacy anon key.
+- `SUPABASE_SERVICE_ROLE_KEY`: the matching project's server-only service role key.
+
+The optional switches `NEXT_PUBLIC_ENABLE_ACCOUNTS=true` and
+`ENABLE_PASSWORD_RECOVERY=true` make the defaults explicit. Remove or update
+any previous `false` overrides. Setting the first switch to `false` hides the
+account UI and disables session refresh; setting the second to `false` disables
+all four account-management endpoints. Neither switch disables signup through
+Supabase's direct API. Missing credentials remain errors, not a bypass.
+Public environment values are embedded at build time: redeploy after changing
+them. Never prefix the service role key with `NEXT_PUBLIC_`.
+
+Apply the migrations and configure hosted Auth as described below: password
+signup enabled, email confirmation disabled, minimum eight-character passwords,
+current-password verification enabled, magic links/OTP and non-MVP providers
+disabled, and the no-op Send Email hook enabled. Do not configure SMTP.
+After deployment, verify signup, recovery, password changes, and deletion on
+the actual Vercel URL; local tests do not verify Vercel's environment or headers.
+
+Accounts do not require wardrobe screens or image processing. Deletion does
+reuse the existing Storage-cleanup backend and migrations, even when a user
+has no images. The known hosted CDN revocation limitation is accepted for the
+MVP as documented below; it has not been fixed.
+
 ## Languages and offline support
 
 Romanian is the default language; use the language links in the header to switch
@@ -43,7 +73,7 @@ online visit. Production builds generate the Serwist service worker as part of
 `pnpm build`; service worker registration is disabled in development.
 
 Only the public app shell is currently available offline. The user-scoped
-IndexedDB cache foundation and an experimental account flow are present, but
+IndexedDB cache foundation and account flow are present, but
 wardrobe data, synchronization, and image caching are not implemented yet; no dynamic or
 authenticated HTML is cached. Install prompts are shown only in browsers that
 provide the native install event; otherwise, use the browser's install or
@@ -103,11 +133,11 @@ run `pnpm exec supabase start` to start the local stack; run
 Apply pending local migrations with `pnpm exec supabase migration up`. The
 configuration disables signup and automatic grants for new public tables.
 Profile access requires an active session and confirmed recovery setup. The
-account UI is experimental and remaining security gates are not implemented or
-verified, so this foundation is not ready for real accounts. Household tables have no client
-access until sharing is implemented.
-No hosted resources or real user data are created here. The CLI's local
-credentials are for isolated development only.
+account UI is enabled by default, while the isolated local Auth configuration
+continues to disable public signup. This local setting does not disable hosted
+signup. Household tables have no client access until sharing is implemented.
+These local commands do not create hosted resources or use real user data. The
+CLI's local credentials are for isolated development only.
 
 To test profile isolation, use a local Supabase stack with this migration
 applied. The test creates and removes synthetic accounts; never point it at a
@@ -154,10 +184,8 @@ pnpm exec supabase status -o json | \
   SUPABASE_TEST_PROJECT_ID=wear-my-closet node tests/supabase/recovery-reservation.mjs
 ```
 
-The recovery endpoint is disabled unless `ENABLE_PASSWORD_RECOVERY=true` and
-requires the server-only `SUPABASE_SERVICE_ROLE_KEY`. Do not enable it for real
-accounts until the remaining account features and security gates are implemented and
-verified. In production, it accepts client IP addresses
+The recovery endpoint is enabled unless `ENABLE_PASSWORD_RECOVERY=false` and
+requires the server-only `SUPABASE_SERVICE_ROLE_KEY`. In production, it accepts client IP addresses
 only from Vercel's `x-forwarded-for` header; other deployment environments
 require a separately verified trusted-proxy integration. The endpoint returns
 the same error for an invalid email or code and never caches responses.
@@ -171,9 +199,9 @@ pnpm exec supabase status -o json | \
 
 The HTTP test starts a temporary local app and proxy. Run it in an isolated
 copy rather than alongside a developer server using the same build directory.
-The experimental account UI is separately disabled by default; enabling it for
-an isolated build requires `NEXT_PUBLIC_ENABLE_ACCOUNTS=true` as well as local
-Supabase public credentials. Run its browser recovery flow with:
+The account UI is enabled by default and requires Supabase public credentials.
+The browser test leaves both activation switches unset to verify the default
+behavior. Run its browser recovery flow with:
 
 ```sh
 pnpm exec supabase status -o json | \
@@ -191,13 +219,13 @@ If the code response is lost, the user can sign in with the new password and
 request another code. If the Auth result is unknown, the operation stays
 restricted and requires manual intervention.
 
-The experimental security settings use the same guarded password-change flow.
+The security settings use the same guarded password-change flow.
 Regenerating a recovery code first verifies the current password and removes
 the temporary reauthentication session. The old code is invalidated and
 private data stays blocked until the new code is confirmed. If its response is
 lost, the signed-in user can generate another code during setup.
 
-Account deletion is experimental and requires password reauthentication and
+Account deletion requires password reauthentication and
 explicit confirmation. It restricts access, clears the local user cache, then
 removes matching Storage objects before deleting the Auth identity. A
 short-lived retry token is kept in the current tab for up to 24 hours; if it
@@ -211,14 +239,50 @@ The private `wardrobe-images` bucket accepts WebP at
 `<owner-id>/<item-id>/<version-id>/{cutout,thumb,original}.webp`. Clients
 download directly with an authenticated request, not signed URLs, and
 replace a photo by writing a new version rather than overwriting a file.
+Authenticated object-info requests use the same owner and session checks;
+hosted Storage can use this operation when serving a private download.
+Hosted CDN caching can nevertheless serve a previously downloaded object to a
+revoked session, including immediately after account deletion, even with
+`Cache-Control: no-store`. Direct downloads therefore do not meet the
+immediate-revocation requirement. On 2026-12-02, the project owner explicitly
+accepted this known limitation for the MVP and authorized account activation.
+This is a risk acceptance, not a fix: an image already cached by the hosted
+CDN may remain accessible after recovery, logout, or account deletion. The
+exact duration has not been measured, so do not promise an immediate cutoff or
+a guaranteed expiry interval. Database and application-endpoint session
+checks remain enforced; signed URLs remain disabled.
 Storage's final metadata write locks the same account row as deletion: it
 either commits before deletion lists the files or is rejected. Local
 integration tests verify that Storage discards the bytes of a rejected upload
 that was already streaming, and that another user's files stay accessible.
-Before hosted rollout, verify support for the upload guard on the managed
-Storage table and repeat the cleanup test against the hosted backend.
-Deletion still needs to cover wardrobe and outfit rows as they are added;
-do not enable deletion for real accounts yet.
+Deleting the Auth identity also cascades to wardrobe items and custom
+categories; other users' rows are not affected. Cleanup of rejected in-flight
+upload bytes remains unverified against the hosted backend; the
+hosted project accepted the upload guard on the managed Storage table, but its
+physical temporary files cannot be inspected by these tests. Add outfit rows
+to the same deletion contract when they are introduced.
+
+The wardrobe schema supplies versioned category data and items. Built-in
+category codes use the RO/EN message catalogs; a custom category inherits
+placement from a built-in template. Client item removal creates a tombstone
+and increments its version. The season rules flag weak suggestions for
+confirmation and do not write to saved items. AI tagging is disabled.
+
+The experimental image-preparation module is not yet connected to a camera,
+gallery, processing endpoint, or Storage. In a Web Worker it checks JPEG, PNG,
+and WebP input, rejects files over 25 MiB or 64 megapixels, applies orientation,
+and creates a metadata-free WebP with a longest side of at most 1600 pixels.
+The output is limited to 4 MiB; unsupported formats or browser APIs are errors,
+not a reason to upload the original. Its SHA-256 identifies identical normalized
+bytes, not every visually similar photo. Server-side validation is still
+required before uploads are implemented.
+
+An experimental color extractor groups unpremultiplied RGBA pixels with
+opacity-weighted k-means in OKLab, using a bounded RGB histogram. It returns
+up to three normalized suggestions from a fixed RO/EN palette and reports an
+error when no visible pixels exist. The suggestions have only been tested on
+synthetic images; they are not yet connected to cutout, fallback, or a color
+confirmation screen. Extracting from an uncut image would include its background.
 
 ```sh
 pnpm exec supabase status -o json | node tests/supabase/wardrobe-storage.mjs
@@ -233,7 +297,7 @@ pnpm exec supabase status -o json | \
   SUPABASE_TEST_PROJECT_ID=wear-my-closet node tests/supabase/required-password-change.mjs
 ```
 
-For a future hosted deployment, apply the migrations and configure the Send
+For a hosted deployment, apply the migrations and configure the Send
 Email hook to use `pg-functions://postgres/public/hook_send_email` in
 Authentication > Hooks. Configure the password settings separately on the
 hosted project; local configuration does not update hosted Auth. The local CLI
@@ -250,8 +314,8 @@ curl --fail-with-body --request PATCH \
 ```
 
 Supply these variables securely; never commit the access token. Verify the
-hosted settings and direct Auth endpoints before using real accounts. Neither
-the hook nor this command implements recovery or makes signup ready to enable.
+hosted settings and direct Auth endpoints before using real accounts. This
+command changes only the magic-link/OTP setting, not the other Auth settings.
 
 The locale proxy refreshes sessions with `getClaims()` and forwards updated
 cookies and cache-prevention headers. The server client requires a request and
@@ -290,4 +354,4 @@ Reconciliation must also preserve unsent local changes and expose conflicts.
 Retention and authoritative cursor semantics must be defined with the future
 server schema; the helpers here are not a working sync engine.
 
-The project is intended for personal, non-commercial use with a €0 operating-cost goal. Use only free tiers for any services added later, and verify their current limits before enabling them. The current deployment does not require a hosted Supabase connection.
+The project is intended for personal, non-commercial use with a €0 operating-cost goal. Use only free tiers for any services added later, and verify their current limits before enabling them. The public shell can render without Supabase credentials; account functionality requires the configuration above.

@@ -95,7 +95,7 @@ function Panel({ children }: { children: ReactNode }) {
 
 export function AccountPanel() {
   const t = useTranslations("Account");
-  if (process.env.NEXT_PUBLIC_ENABLE_ACCOUNTS !== "true") return null;
+  if (process.env.NEXT_PUBLIC_ENABLE_ACCOUNTS === "false") return null;
   if (
     !process.env.NEXT_PUBLIC_SUPABASE_URL ||
     !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY

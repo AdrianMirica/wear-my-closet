@@ -9,3 +9,4 @@ test-results
 blob-report
 pnpm-lock.yaml
 next-env.d.ts
+supabase/.temp
