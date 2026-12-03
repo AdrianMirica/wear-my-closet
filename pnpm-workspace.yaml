@@ -2,6 +2,5 @@ allowBuilds:
   "@parcel/watcher": true
   "@swc/core": true
   esbuild: true
-  onnxruntime-node: false
   sharp: false
   unrs-resolver: false

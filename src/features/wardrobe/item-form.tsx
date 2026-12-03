@@ -304,7 +304,6 @@ export function ItemForm({
   extra,
   submitLabel,
   busy,
-  canSubmit = true,
   error,
   onSubmit,
   onCancel,
@@ -321,7 +320,6 @@ export function ItemForm({
   extra?: ReactNode;
   submitLabel: string;
   busy: boolean;
-  canSubmit?: boolean;
   error: string | null;
   onSubmit: () => void;
   onCancel: () => void;
@@ -618,11 +616,7 @@ export function ItemForm({
         </p>
       )}
       <div className="bg-background/95 border-border sticky bottom-0 -mx-1 flex gap-2 border-t px-1 py-3 backdrop-blur-sm">
-        <Button
-          className="min-h-11 flex-1"
-          disabled={busy || !canSubmit}
-          type="submit"
-        >
+        <Button className="min-h-11 flex-1" disabled={busy} type="submit">
           {busy ? t("saving") : submitLabel}
         </Button>
         <Button
