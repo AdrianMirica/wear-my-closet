@@ -8,7 +8,11 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   serverExternalPackages: ["onnxruntime-node"],
   outputFileTracingIncludes: {
-    "/api/items/process": ["./src/features/wardrobe/models/u2netp.onnx"],
+    "/api/items/process": [
+      "./src/features/wardrobe/models/u2netp.onnx",
+      // The native binding loads this shared library at runtime, so tracing misses it.
+      "./node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1",
+    ],
   },
   turbopack: {
     rules: {
