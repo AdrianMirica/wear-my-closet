@@ -7,9 +7,11 @@ import {
 export function Mannequin({
   settings,
   label,
+  className = "h-56 w-auto max-w-full",
 }: {
   settings: MannequinSettings;
   label: string;
+  className?: string;
 }) {
   const figure = calculateMannequin(settings);
   const {
@@ -33,7 +35,7 @@ export function Mannequin({
   return (
     <svg
       aria-label={label}
-      className="h-56 w-auto max-w-full"
+      className={className}
       data-testid="mannequin-preview"
       role="img"
       viewBox={`0 0 ${mannequinViewBox.width} ${mannequinViewBox.height}`}

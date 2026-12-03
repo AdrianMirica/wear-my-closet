@@ -89,6 +89,11 @@ export type Category = {
   templateId: string | null;
   group: GroupCode;
   zone: Zone;
+  rules?: {
+    allowedLayers: number[];
+    covers: ("upper" | "lower")[];
+    allowsHosiery: boolean;
+  };
 };
 
 export function allowsSleeveLength(zone: Zone) {

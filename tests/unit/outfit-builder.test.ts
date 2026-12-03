@@ -80,6 +80,13 @@ const categoryRows: OutfitCategory[] = [
     covers: [],
     allowsHosiery: false,
   },
+  {
+    id: "tie",
+    zone: "neck",
+    allowedLayers: [],
+    covers: [],
+    allowsHosiery: false,
+  },
 ];
 const categories = new Map(
   categoryRows.map((category) => [category.id, category]),
@@ -188,7 +195,7 @@ describe("outfit composition rules", () => {
     ).toEqual([]);
   });
 
-  it("supports configured accessory limits without imposing a default", () => {
+  it("applies the approved accessory limits unless configured otherwise", () => {
     const composition = [
       slot("shirt", "upper", 1),
       slot("trousers", "lower", 1),
@@ -197,6 +204,13 @@ describe("outfit composition rules", () => {
       slot("scarf-two", "neck", 0, 1),
     ];
     expect(validateOutfit(composition, categories, items)).toEqual([]);
+    expect(
+      validateOutfit(
+        [...composition, slot("tie", "neck", 0, 2)],
+        categories,
+        items,
+      ),
+    ).toEqual([{ code: "accessory-limit-exceeded", itemId: "tie" }]);
     expect(
       validateOutfit(composition, categories, items, { neck: 1 }).map(
         ({ code }) => code,

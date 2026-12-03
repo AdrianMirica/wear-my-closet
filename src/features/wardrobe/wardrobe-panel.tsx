@@ -10,6 +10,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Shirt,
   Trash2,
   TriangleAlert,
   WifiOff,
@@ -31,6 +32,9 @@ import { Button } from "@/components/ui/button";
 import { isUserCacheBlocked, openUserCache } from "@/lib/cache/user-cache";
 import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { cn } from "@/lib/utils";
+import { OutfitCreator } from "@/features/outfits/outfit-creator";
+import type { SavedOutfit } from "@/features/outfits/outfit-store";
+import { SavedOutfits } from "@/features/outfits/saved-outfits";
 import {
   groupCodes,
   materials,
@@ -124,7 +128,9 @@ type Screen =
   | { kind: "list" }
   | { kind: "add" }
   | { kind: "detail"; id: string }
-  | { kind: "edit"; id: string };
+  | { kind: "edit"; id: string }
+  | { kind: "outfit"; outfit?: SavedOutfit; key: number }
+  | { kind: "outfits" };
 
 export function WardrobePanel({
   supabase,
@@ -244,6 +250,7 @@ function Wardrobe({
   onCountChange?: (count: number) => void;
 }) {
   const t = useTranslations("Wardrobe");
+  const outfitText = useTranslations("Outfits");
   const [load, setLoad] = useState<"loading" | "error" | "ready">("loading");
   const [categories, setCategories] = useState<Category[]>([]);
   const [items, setItems] = useState<WardrobeItem[]>([]);
@@ -710,7 +717,28 @@ function Wardrobe({
           </p>
         )}
       </div>
-      {load === "ready" && <AddButtons disabled={!online} onFiles={addFiles} />}
+      {load === "ready" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            className="min-h-11"
+            onClick={() => setScreen({ kind: "outfit", key: Date.now() })}
+            type="button"
+            variant="outline"
+          >
+            <Shirt aria-hidden />
+            {outfitText("newOutfit")}
+          </Button>
+          <Button
+            className="min-h-11"
+            onClick={() => setScreen({ kind: "outfits" })}
+            type="button"
+            variant="outline"
+          >
+            {outfitText("savedOutfits")}
+          </Button>
+          <AddButtons disabled={!online} onFiles={addFiles} />
+        </div>
+      )}
     </div>
   );
 
@@ -770,6 +798,47 @@ function Wardrobe({
         queue={queue}
         recentIds={recentIds}
       />
+    );
+  } else if (screen.kind === "outfit") {
+    body = (
+      <OutfitCreator
+        cache={cache}
+        categories={categories}
+        initial={screen.outfit}
+        items={items}
+        key={screen.outfit?.id ?? screen.key}
+        onClose={() =>
+          setScreen(screen.outfit ? { kind: "outfits" } : { kind: "list" })
+        }
+        online={online}
+        supabase={supabase}
+        userId={userId}
+      />
+    );
+  } else if (screen.kind === "outfits") {
+    body = (
+      <div className="grid gap-4">
+        <div className="flex items-center gap-2">
+          <Button
+            onClick={() => setScreen({ kind: "list" })}
+            type="button"
+            variant="ghost"
+          >
+            <ArrowLeft aria-hidden />
+            {t("back")}
+          </Button>
+          <h3 className="text-xl font-medium">{outfitText("savedOutfits")}</h3>
+        </div>
+        <SavedOutfits
+          cache={cache}
+          items={items}
+          onOpen={(outfit) =>
+            setScreen({ kind: "outfit", outfit, key: Date.now() })
+          }
+          online={online}
+          supabase={supabase}
+        />
+      </div>
     );
   } else if (screen.kind === "detail" || screen.kind === "edit") {
     const item = items.find(

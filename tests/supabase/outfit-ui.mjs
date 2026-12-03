@@ -1,0 +1,459 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import http from "node:http";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium, expect } from "@playwright/test";
+import { createClient } from "@supabase/supabase-js";
+import sharp from "sharp";
+
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const {
+  API_URL: url,
+  PUBLISHABLE_KEY: key,
+  SERVICE_ROLE_KEY: serviceKey,
+} = JSON.parse(input);
+const appDir = process.env.SUPABASE_TEST_APP_DIR;
+if (
+  !url ||
+  !["127.0.0.1", "localhost"].includes(new URL(url).hostname) ||
+  !key ||
+  !serviceKey ||
+  !appDir
+) {
+  throw new Error(
+    "An isolated local Supabase stack and app directory are required.",
+  );
+}
+
+const screenshot = process.env.OUTFIT_UI_SCREENSHOT;
+const bucket = "wardrobe-images";
+const admin = createClient(url, serviceKey, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+const email = `outfit-ui-${randomBytes(12).toString("hex")}@example.com`;
+const password = randomBytes(24).toString("base64url");
+let userId;
+let user;
+let browser;
+let app;
+let page;
+
+async function garment([red, green, blue], width, height) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect x="${width * 0.1}" y="${height * 0.05}" width="${width * 0.8}" height="${height * 0.9}" rx="${width * 0.08}" fill="rgb(${red},${green},${blue})"/></svg>`;
+  return sharp(Buffer.from(svg)).webp().toBuffer();
+}
+
+const wardrobe = [
+  ["shirt", "t-shirt", "navy", [38, 54, 85], 300, 340],
+  ["cardigan", "cardigan", "gray", [128, 128, 128], 320, 360],
+  ["jeans", "jeans", "denim", [91, 127, 158], 260, 420],
+  ["sneakers", "sneakers", "white", [245, 245, 245], 300, 140],
+  ["dress", "dress", "red", [207, 52, 56], 300, 520],
+  ["tights", "tights", "black", [23, 23, 23], 220, 420],
+  ["hat", "hat", "beige", [214, 195, 165], 300, 180],
+  ["necklace", "necklace", "yellow", [245, 212, 66], 200, 120],
+  ["scarf", "scarf", "teal", [41, 140, 137], 300, 140],
+  ["tie", "tie", "purple", [133, 85, 160], 120, 300],
+];
+const ids = {};
+
+async function seedWardrobe() {
+  const codes = [...new Set(wardrobe.map(([, code]) => code))];
+  const { data: categories, error } = await user
+    .from("category")
+    .select("id, code")
+    .in("code", codes);
+  if (error) throw error;
+  const byCode = Object.fromEntries(categories.map((c) => [c.code, c.id]));
+  for (const [name, code, color, rgb, width, height] of wardrobe) {
+    assert.ok(byCode[code], `Missing built-in category ${code}`);
+    const id = randomUUID();
+    const version = randomUUID();
+    const image = await garment(rgb, width, height);
+    const hex = `#${rgb.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+    const inserted = await user.from("item").insert({
+      id,
+      category_id: byCode[code],
+      colors: [{ paletteKey: color, hex, percentage: 100 }],
+      seasons: ["autumn", "winter"],
+      warmth: 3,
+      image_version_id: version,
+      image_is_cutout: true,
+      image_hash: createHash("sha256").update(image).digest("hex"),
+    });
+    if (inserted.error) throw inserted.error;
+    for (const file of ["cutout.webp", "thumb.webp"]) {
+      const uploaded = await user.storage
+        .from(bucket)
+        .upload(`${userId}/${id}/${version}/${file}`, image, {
+          contentType: "image/webp",
+        });
+      if (uploaded.error) throw uploaded.error;
+    }
+    ids[name] = id;
+  }
+}
+
+async function pick(row, itemId) {
+  const container = page.getByTestId(`outfit-row-${row}`);
+  const slide = container.getByTestId(
+    itemId ? `outfit-slide-${itemId}` : "outfit-slide-none",
+  );
+  await expect(slide).toHaveCount(1);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if ((await slide.getAttribute("tabindex")) === "0") return;
+    const before = await container
+      .locator('button[tabindex="0"]')
+      .getAttribute("data-testid");
+    const order = await container
+      .locator("[data-testid^=outfit-slide-]")
+      .evaluateAll((nodes) => nodes.map((node) => node.dataset.testid));
+    const forward =
+      order.indexOf(await slide.getAttribute("data-testid")) >
+      order.indexOf(before);
+    await container
+      .getByRole("button", {
+        name: new RegExp(`^${forward ? "Next" : "Previous"} item for`),
+      })
+      .click();
+    await expect(container.locator('button[tabindex="0"]')).not.toHaveAttribute(
+      "data-testid",
+      before,
+    );
+  }
+  throw new Error(`Could not reach ${itemId} in ${row}`);
+}
+
+async function savedSlots(outfitId) {
+  const { data, error } = await user
+    .from("outfit_item")
+    .select("item_id, zone, layer_index, position")
+    .eq("outfit_id", outfitId)
+    .is("deleted_at", null);
+  if (error) throw error;
+  return data;
+}
+
+try {
+  const created = await admin.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+  });
+  if (created.error) throw created.error;
+  userId = created.data.user.id;
+  user = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const signedIn = await user.auth.signInWithPassword({ email, password });
+  if (signedIn.error) throw signedIn.error;
+  const generated = await user.rpc("create_recovery_setup_code");
+  if (generated.error) throw generated.error;
+  const confirmed = await user.rpc("confirm_recovery_setup_code", {
+    code: generated.data,
+  });
+  if (confirmed.error) throw confirmed.error;
+  await seedWardrobe();
+
+  const socket = http.createServer();
+  await new Promise((resolve, reject) => {
+    socket.once("error", reject);
+    socket.listen(0, "127.0.0.1", resolve);
+  });
+  const port = socket.address().port;
+  await new Promise((resolve, reject) =>
+    socket.close((error) => (error ? reject(error) : resolve())),
+  );
+  app = spawn(
+    process.execPath,
+    [
+      path.join(appDir, "node_modules/next/dist/bin/next"),
+      "dev",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ],
+    {
+      cwd: appDir,
+      env: {
+        ...process.env,
+        NODE_ENV: "development",
+        NEXT_PUBLIC_SUPABASE_URL: url,
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
+        NEXT_PUBLIC_ENABLE_ACCOUNTS: undefined,
+        SUPABASE_SERVICE_ROLE_KEY: serviceKey,
+      },
+      stdio: "ignore",
+    },
+  );
+  const baseURL = `http://127.0.0.1:${port}`;
+  let ready = false;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (app.exitCode !== null) throw new Error("Isolated app failed to start.");
+    try {
+      if ((await fetch(`${baseURL}/en`)).ok) {
+        ready = true;
+        break;
+      }
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+    await delay(500);
+  }
+  if (!ready) throw new Error("Isolated app did not become ready.");
+
+  browser = await chromium.launch({
+    ...(process.env.PLAYWRIGHT_USE_SYSTEM_CHROME === "1"
+      ? { channel: "chrome" }
+      : {}),
+  });
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+  });
+  page = await context.newPage();
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await page.goto("/en");
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const wardrobeSection = page.locator("#wardrobe");
+  await expect(
+    wardrobeSection.getByRole("heading", { name: "Your wardrobe" }),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(wardrobeSection.getByText("10 items")).toBeVisible({
+    timeout: 20_000,
+  });
+
+  // Guided mode: base, mid, outer, lower, feet.
+  await wardrobeSection.getByRole("button", { name: "New outfit" }).click();
+  const creator = page.getByTestId("outfit-creator");
+  await expect(creator.getByText("Step 1 of 5")).toBeVisible();
+  await expect(page.getByTestId("outfit-piece-" + ids.shirt)).toHaveCount(0);
+  await pick("base", ids.shirt);
+  await expect(page.getByTestId(`outfit-piece-${ids.shirt}`)).toBeVisible();
+  await creator.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(creator.getByText("Step 2 of 5")).toBeVisible();
+  await pick("mid", ids.cardigan);
+  await creator.getByRole("button", { name: "Next", exact: true }).click();
+  await creator.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(creator.getByText("Step 4 of 5")).toBeVisible();
+  await pick("lower", ids.jeans);
+  await creator.getByRole("button", { name: "Next", exact: true }).click();
+  const toAccessories = creator.getByRole("button", {
+    name: "Continue to accessories",
+  });
+  await expect(toAccessories).toBeDisabled();
+  await pick("feet", ids.sneakers);
+  await expect(toAccessories).toBeEnabled();
+
+  // Switching to free mode keeps every pick and persists the preference.
+  const freeMode = creator.getByRole("switch", { name: "Free compose" });
+  await creator.getByText("Free compose", { exact: true }).click();
+  await expect(freeMode).toBeChecked();
+  for (const row of ["base", "mid", "outer", "lower", "feet"]) {
+    await expect(page.getByTestId(`outfit-row-${row}`)).toBeVisible();
+  }
+  for (const name of ["shirt", "cardigan", "jeans", "sneakers"]) {
+    await expect(page.getByTestId(`outfit-piece-${ids[name]}`)).toBeVisible();
+  }
+  await expect
+    .poll(async () => {
+      const { data } = await user
+        .from("profile")
+        .select("preferences")
+        .eq("id", userId)
+        .single();
+      return data?.preferences?.outfitBuilderMode;
+    })
+    .toBe("free");
+
+  // Layers are listed bottom to top.
+  await creator.getByRole("button", { name: "See layers" }).click();
+  await expect(page.getByTestId("outfit-layers").locator("li")).toHaveCount(4);
+  await expect(page.getByTestId("outfit-palette").locator("li")).toHaveCount(4);
+
+  // A dress conflicts with the base top and the trousers.
+  await pick("base", ids.dress);
+  const conflict = page.getByTestId("outfit-conflict");
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole("button", { name: "Keep current choice" }).click();
+  await expect(conflict).toHaveCount(0);
+  await expect(
+    page.getByTestId("outfit-row-base").locator('button[tabindex="0"]'),
+  ).toHaveAttribute("data-testid", `outfit-slide-${ids.shirt}`);
+  await expect(page.getByTestId(`outfit-piece-${ids.jeans}`)).toBeVisible();
+  await pick("base", ids.dress);
+  await conflict.getByRole("button", { name: "Replace" }).click();
+  await expect(page.getByTestId(`outfit-piece-${ids.dress}`)).toBeVisible();
+  await expect(page.getByTestId(`outfit-piece-${ids.shirt}`)).toHaveCount(0);
+  await expect(page.getByTestId(`outfit-piece-${ids.jeans}`)).toHaveCount(0);
+  await expect(page.getByTestId(`outfit-piece-${ids.cardigan}`)).toBeVisible();
+
+  // A locked choice cannot be swiped or stepped away until unlocked.
+  const baseRow = page.getByTestId("outfit-row-base");
+  await baseRow
+    .getByRole("button", {
+      name: "Lock the choice for Base layer",
+      exact: true,
+    })
+    .click();
+  await expect(
+    baseRow.getByRole("button", { name: "Previous item for Base layer" }),
+  ).toBeDisabled();
+  await expect(
+    baseRow.getByRole("button", { name: "Next item for Base layer" }),
+  ).toBeDisabled();
+  await baseRow
+    .getByRole("button", {
+      name: "Unlock the choice for Base layer",
+      exact: true,
+    })
+    .click();
+  await expect(
+    baseRow.getByRole("button", { name: "Previous item for Base layer" }),
+  ).toBeEnabled();
+
+  // The dress allows tights.
+  await pick("hosiery", ids.tights);
+  await expect(page.getByTestId(`outfit-piece-${ids.tights}`)).toBeVisible();
+  await expect(page.getByTestId("outfit-layers").locator("li")).toHaveCount(4);
+
+  // Accessories: several per zone, capped by the approved limits.
+  await toAccessories.click();
+  const accessories = page.getByTestId("outfit-accessories");
+  await accessories
+    .getByRole("button", { name: "Add accessory: Head" })
+    .click();
+  await page.getByTestId(`accessory-option-${ids.hat}`).click();
+  await expect(page.getByTestId(`outfit-piece-${ids.hat}`)).toBeVisible();
+  await expect(
+    accessories.getByRole("button", { name: "Add accessory: Head" }),
+  ).toBeDisabled();
+  for (const name of ["necklace", "scarf"]) {
+    await accessories
+      .getByRole("button", { name: "Add accessory: Neck" })
+      .click();
+    await page.getByTestId(`accessory-option-${ids[name]}`).click();
+    await expect(page.getByTestId(`outfit-piece-${ids[name]}`)).toBeVisible();
+  }
+  await expect(
+    accessories.getByRole("button", { name: "Add accessory: Neck" }),
+  ).toBeDisabled();
+  await expect(page.getByTestId(`outfit-piece-${ids.tie}`)).toHaveCount(0);
+  await accessories
+    .getByRole("button", { name: "Remove Scarf · Teal" })
+    .click();
+  await expect(page.getByTestId(`outfit-piece-${ids.scarf}`)).toHaveCount(0);
+  await accessories
+    .getByRole("button", { name: "Add accessory: Neck" })
+    .click();
+  await page.getByTestId(`accessory-option-${ids.scarf}`).click();
+  await expect(page.getByTestId(`outfit-piece-${ids.scarf}`)).toBeVisible();
+  if (screenshot) {
+    await page.screenshot({
+      path: screenshot.replace(".png", "-accessories.png"),
+      fullPage: true,
+    });
+  }
+
+  // Save.
+  await accessories.getByRole("button", { name: "Save outfit" }).click();
+  const dialog = page.getByRole("dialog", { name: "Save outfit" });
+  await dialog.getByLabel("Name (optional)").fill("Red evening");
+  await dialog.getByRole("button", { name: "Save outfit" }).click();
+  await expect(creator.getByText("The outfit was saved.")).toBeVisible();
+  const { data: outfits, error: outfitsError } = await user
+    .from("outfit")
+    .select("id, name, seasons")
+    .eq("owner_id", userId);
+  if (outfitsError) throw outfitsError;
+  assert.equal(outfits.length, 1);
+  assert.equal(outfits[0].name, "Red evening");
+  assert.deepEqual([...outfits[0].seasons].sort(), ["autumn", "winter"]);
+  const stored = await savedSlots(outfits[0].id);
+  assert.deepEqual(
+    stored.map((slot) => slot.item_id).sort(),
+    ["cardigan", "dress", "tights", "sneakers", "hat", "necklace", "scarf"]
+      .map((name) => ids[name])
+      .sort(),
+  );
+  assert.deepEqual(
+    stored
+      .filter((slot) => slot.zone === "neck")
+      .map((slot) => slot.position)
+      .sort(),
+    [0, 1],
+  );
+
+  // An archived piece shows up as unavailable when the outfit is reopened.
+  const archived = await user
+    .from("item")
+    .update({ archived_at: new Date().toISOString() })
+    .eq("id", ids.hat);
+  if (archived.error) throw archived.error;
+  await page.reload();
+  await expect(
+    wardrobeSection.getByRole("heading", { name: "Your wardrobe" }),
+  ).toBeVisible({ timeout: 20_000 });
+  await wardrobeSection.getByRole("button", { name: "Saved outfits" }).click();
+  const saved = page.getByTestId("saved-outfits");
+  await expect(saved.getByText("Red evening")).toBeVisible({ timeout: 20_000 });
+  await saved.getByRole("button", { name: "Open" }).click();
+  await expect(
+    creator.getByRole("heading", { name: "Edit outfit" }),
+  ).toBeVisible();
+  await expect(
+    creator.getByText("One item in this outfit is no longer available."),
+  ).toBeVisible();
+  await expect(page.getByTestId(`outfit-piece-${ids.hat}`)).toHaveCount(0);
+  await expect(page.getByTestId(`outfit-piece-${ids.dress}`)).toBeVisible();
+  await expect(toAccessories).toBeDisabled();
+  await creator
+    .getByRole("button", { name: "Remove unavailable slots" })
+    .click();
+  await expect(toAccessories).toBeEnabled();
+  if (screenshot) {
+    await page.screenshot({
+      path: screenshot.replace(".png", "-reopened.png"),
+      fullPage: true,
+    });
+  }
+
+  console.log(
+    "Outfit UI guided, free, conflict, hosiery, accessory, save and reopen flows passed.",
+  );
+} catch (error) {
+  if (page && screenshot) {
+    await page.screenshot({
+      path: screenshot.replace(".png", "-failure.png"),
+      fullPage: true,
+    });
+  }
+  throw error;
+} finally {
+  if (browser) await browser.close();
+  if (app && app.exitCode === null) {
+    app.kill("SIGTERM");
+    await new Promise((resolve) => app.once("exit", resolve));
+  }
+  if (userId && user) {
+    const { data } = await user
+      .from("item")
+      .select("image_thumb, image_cutout");
+    const paths = (data ?? []).flatMap((row) =>
+      [row.image_thumb, row.image_cutout].filter(Boolean),
+    );
+    if (paths.length) await user.storage.from(bucket).remove(paths);
+  }
+  if (userId) {
+    const deleted = await admin.auth.admin.deleteUser(userId);
+    if (deleted.error && deleted.error.status !== 404) throw deleted.error;
+  }
+}

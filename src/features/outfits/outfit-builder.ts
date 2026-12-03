@@ -42,7 +42,7 @@ export type OutfitIssue = {
   itemId: string;
 };
 
-const accessoryZones = [
+export const accessoryZones = [
   "head",
   "face",
   "neck",
@@ -50,11 +50,21 @@ const accessoryZones = [
   "hands",
   "global",
 ] as const;
-type AccessoryZone = (typeof accessoryZones)[number];
+export type AccessoryZone = (typeof accessoryZones)[number];
 
 export type AccessoryLimits = Partial<Record<AccessoryZone, number>>;
 
-function isAccessoryZone(zone: Zone): zone is AccessoryZone {
+// Approved MVP limits (R-ACC-3); kept as data so they can change per account.
+export const defaultAccessoryLimits: Readonly<Record<AccessoryZone, number>> = {
+  head: 1,
+  face: 2,
+  neck: 2,
+  waist: 1,
+  hands: 3,
+  global: 2,
+};
+
+export function isAccessoryZone(zone: Zone): zone is AccessoryZone {
   return accessoryZones.some((accessoryZone) => accessoryZone === zone);
 }
 
@@ -87,7 +97,7 @@ export function validateOutfit(
   slots: readonly OutfitSlot[],
   categories: ReadonlyMap<string, OutfitCategory>,
   items: ReadonlyMap<string, OutfitItem>,
-  accessoryLimits: AccessoryLimits = {},
+  accessoryLimits: AccessoryLimits = defaultAccessoryLimits,
 ): OutfitIssue[] {
   const issues: OutfitIssue[] = [];
   const seenItems = new Set<string>();

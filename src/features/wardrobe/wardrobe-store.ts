@@ -60,16 +60,37 @@ export function parseCategoryRow(row: Row): Category | null {
         templateId: (row.template_id as string | null) ?? null,
         group: row.group_code as GroupCode,
         zone: row.zone as Zone,
+        rules: parseCategoryRules(row),
       }
     : null;
 }
 
+function parseCategoryRules(row: Row): Category["rules"] {
+  const layers = row.allowed_layers;
+  const covers = row.covers;
+  if (
+    !Array.isArray(layers) ||
+    !layers.every((layer) => Number.isInteger(layer)) ||
+    !Array.isArray(covers) ||
+    typeof row.allows_hosiery !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    allowedLayers: layers as number[],
+    covers: covers.filter(
+      (cover): cover is "upper" | "lower" =>
+        cover === "upper" || cover === "lower",
+    ),
+    allowsHosiery: row.allows_hosiery,
+  };
+}
+
+const categoryColumns =
+  "id, code, custom_name, template_id, group_code, zone, allowed_layers, covers, allows_hosiery";
+
 export async function fetchCategoryRows(supabase: Supabase): Promise<Row[]> {
-  const data = check(
-    await supabase
-      .from("category")
-      .select("id, code, custom_name, template_id, group_code, zone"),
-  );
+  const data = check(await supabase.from("category").select(categoryColumns));
   return (data ?? []) as Row[];
 }
 
@@ -101,6 +122,7 @@ export async function createCustomCategory(
     templateId: String(row.template_id),
     group: row.group_code as GroupCode,
     zone: row.zone as Zone,
+    rules: parseCategoryRules(row),
   };
 }
 

@@ -95,12 +95,14 @@ export function WardrobeImage({
   className,
   errorLabel,
   eager = false,
+  fit = "cover",
 }: {
   path: string;
   alt: string;
   className?: string;
   errorLabel: string;
   eager?: boolean;
+  fit?: "cover" | "contain";
 }) {
   const cache = useContext(ImageCacheContext);
   const frame = useRef<HTMLDivElement>(null);
@@ -145,14 +147,21 @@ export function WardrobeImage({
   const current = state.path === path ? state : null;
   return (
     <div
-      className={cn("bg-muted relative overflow-hidden", className)}
+      className={cn(
+        "relative overflow-hidden",
+        fit === "cover" && "bg-muted",
+        className,
+      )}
       ref={frame}
     >
       {current?.url ? (
         // eslint-disable-next-line @next/next/no-img-element -- private blob URLs cannot use the image optimizer
         <img
           alt={alt}
-          className="size-full object-cover"
+          className={cn(
+            "size-full",
+            fit === "cover" ? "object-cover" : "object-contain",
+          )}
           decoding="async"
           src={current.url}
         />

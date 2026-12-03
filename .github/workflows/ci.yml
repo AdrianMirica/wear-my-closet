@@ -121,3 +121,8 @@ jobs:
         env:
           SUPABASE_TEST_APP_DIR: ${{ github.workspace }}
         run: pnpm exec supabase status -o json | node tests/supabase/wardrobe-ui.mjs
+
+      - name: Test outfit browser flow
+        env:
+          SUPABASE_TEST_APP_DIR: ${{ github.workspace }}
+        run: pnpm exec supabase status -o json | node tests/supabase/outfit-ui.mjs
