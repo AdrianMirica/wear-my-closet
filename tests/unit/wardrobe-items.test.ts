@@ -73,6 +73,7 @@ function item(overrides: Partial<WardrobeItem>): WardrobeItem {
     updatedAt: "2026-01-01T00:00:00Z",
     version: 1,
     deletedAt: null,
+    anchorAdjust: null,
     ...overrides,
   };
 }

@@ -2,6 +2,11 @@
 
 import useEmblaCarousel from "embla-carousel-react";
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -10,7 +15,10 @@ import {
   LoaderCircle,
   Lock,
   LockOpen,
+  Minus,
+  Move,
   Plus,
+  RotateCcw,
   TriangleAlert,
   X,
 } from "lucide-react";
@@ -36,8 +44,20 @@ import { WardrobeImage } from "@/features/wardrobe/wardrobe-image";
 import type { WardrobeCache } from "@/features/wardrobe/wardrobe-sync";
 import { Mannequin } from "./mannequin";
 import { useOutfitExport } from "./use-outfit-export";
-import { calculateMannequin, mannequinViewBox } from "./mannequin-geometry";
+import {
+  calculateMannequin,
+  mannequinViewBox,
+  type AnchorBox,
+} from "./mannequin-geometry";
 import { layoutOutfitPieces } from "./outfit-composition";
+import {
+  adjustToJson,
+  clampAdjust,
+  effectiveAdjust,
+  identityAdjust,
+  parsePieceAdjust,
+  type PieceAdjust,
+} from "./piece-adjust";
 import {
   OutfitExportError,
   type OutfitExportErrorCode,
@@ -104,6 +124,7 @@ export function OutfitCreator({
   initial,
   onClose,
   onSaved,
+  onAdjustItem,
 }: {
   supabase: Supabase;
   userId: string;
@@ -114,6 +135,8 @@ export function OutfitCreator({
   initial?: SavedOutfit;
   onClose: () => void;
   onSaved?: () => void;
+  // Saves an item's default placement; queued on the device when offline.
+  onAdjustItem: (item: WardrobeItem, adjust: object) => Promise<unknown>;
 }) {
   const t = useTranslations("Outfits");
   const itemName = useItemName(categories);
@@ -156,7 +179,65 @@ export function OutfitCreator({
     [itemMap, outfitCategories],
   );
   const mannequinSettings = useMemo(() => profile?.mannequin ?? {}, [profile]);
-  const exportComposition = useOutfitExport(mannequinSettings, slots, itemMap);
+  const [adjustDraft, setAdjustDraft] = useState<AdjustDraft | null>(null);
+  const [adjustStatus, setAdjustStatus] = useState<"idle" | "saving" | "error">(
+    "idle",
+  );
+  const adjustOf = useCallback(
+    (slot: OutfitSlot) =>
+      adjustDraft?.itemId === slot.itemId
+        ? adjustDraft.adjust
+        : effectiveAdjust(
+            slot.transform,
+            itemMap.get(slot.itemId)?.anchorAdjust,
+          ),
+    [adjustDraft, itemMap],
+  );
+  const exportComposition = useOutfitExport(
+    mannequinSettings,
+    slots,
+    itemMap,
+    adjustOf,
+  );
+
+  // An outfit override lives in the slot and is saved with the outfit. An
+  // item adjustment is saved on the item straight away and drops the override.
+  const commitAdjust = async () => {
+    const draft = adjustDraft;
+    if (!draft) return true;
+    const item = itemMap.get(draft.itemId);
+    const forOutfit = draft.scope === "outfit";
+    setAdjustStatus("saving");
+    if (!forOutfit && item) {
+      const next = adjustToJson(draft.adjust);
+      const current = adjustToJson(item.anchorAdjust ?? identityAdjust);
+      if (JSON.stringify(next) !== JSON.stringify(current)) {
+        try {
+          await onAdjustItem(item, next);
+        } catch (error) {
+          console.error("Item adjustment failed", error);
+          setAdjustStatus("error");
+          return false;
+        }
+      }
+    }
+    setSlots((current) =>
+      current.map((slot) => {
+        if (slot.itemId !== draft.itemId) return slot;
+        const rest = { ...slot };
+        delete rest.transform;
+        return forOutfit
+          ? { ...rest, transform: adjustToJson(draft.adjust, true) }
+          : rest;
+      }),
+    );
+    setAdjustDraft((current) =>
+      current?.itemId === draft.itemId ? null : current,
+    );
+    setAdjustStatus("idle");
+    setNotice(null);
+    return true;
+  };
 
   useEffect(() => {
     if (!online) return;
@@ -331,11 +412,19 @@ export function OutfitCreator({
 
         <div className="grid gap-8 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:items-start">
           <OutfitPreview
+            adjustDraft={adjustDraft}
+            adjustOf={adjustOf}
+            adjustStatus={adjustStatus}
             exportComposition={exportComposition}
             fileName={initial?.name ?? t("exportFileName")}
             itemMap={itemMap}
             itemName={itemName}
             missing={missing}
+            onAdjustDraft={(draft) => {
+              setAdjustDraft(draft);
+              setAdjustStatus("idle");
+            }}
+            onCommitAdjust={commitAdjust}
             settings={mannequinSettings}
             slots={slots}
           />
@@ -474,7 +563,9 @@ export function OutfitCreator({
                   setSlots(next);
                   setNotice(null);
                 }}
-                onSave={() => setSaveOpen(true)}
+                onSave={async () => {
+                  if (await commitAdjust()) setSaveOpen(true);
+                }}
                 slots={slots}
               />
             )}
@@ -536,6 +627,25 @@ export function OutfitCreator({
 }
 
 class InvalidOutfitError extends Error {}
+
+const moveStep = 0.02;
+const scaleStep = 0.05;
+
+type Gesture = {
+  itemId: string;
+  scope: AdjustDraft["scope"];
+  anchor: AnchorBox;
+  pointers: Map<number, { x: number; y: number }>;
+  start: PieceAdjust;
+  latest: PieceAdjust;
+  origin: { x: number; y: number; spread: number };
+};
+
+type AdjustDraft = {
+  itemId: string;
+  adjust: PieceAdjust;
+  scope: "item" | "outfit";
+};
 
 function splitSavedSlots(
   initial: SavedOutfit | undefined,
@@ -818,6 +928,11 @@ function OutfitPreview({
   itemName,
   exportComposition,
   fileName,
+  adjustOf,
+  adjustDraft,
+  adjustStatus,
+  onAdjustDraft,
+  onCommitAdjust,
 }: {
   slots: OutfitSlot[];
   missing: SavedSlot[];
@@ -828,6 +943,11 @@ function OutfitPreview({
     formats: OutfitExportFormat[],
   ) => Promise<OutfitExportResult>;
   fileName: string;
+  adjustOf: (slot: OutfitSlot) => PieceAdjust;
+  adjustDraft: AdjustDraft | null;
+  adjustStatus: "idle" | "saving" | "error";
+  onAdjustDraft: (draft: AdjustDraft | null) => void;
+  onCommitAdjust: () => Promise<boolean>;
 }) {
   const t = useTranslations("Outfits");
   const colorNames = useTranslations("WardrobeColors");
@@ -841,7 +961,158 @@ function OutfitPreview({
     [settings],
   );
   const ordered = orderOutfitLayers(slots);
-  const placed = layoutOutfitPieces(slots, anchors);
+  const placed = layoutOutfitPieces(slots, anchors, adjustOf);
+  const [adjusting, setAdjusting] = useState(false);
+  const surface = useRef<HTMLDivElement>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const selected = adjustDraft?.itemId ?? null;
+
+  const draftFor = (slot: OutfitSlot): AdjustDraft => ({
+    itemId: slot.itemId,
+    adjust: adjustOf(slot),
+    scope: parsePieceAdjust(slot.transform) ? "outfit" : "item",
+  });
+  const select = (slot: OutfitSlot) => {
+    if (selected === slot.itemId) return;
+    if (!adjustDraft) {
+      onAdjustDraft(draftFor(slot));
+      return;
+    }
+    // The previous piece is committed before the next one is picked, so its
+    // change is never dropped.
+    void onCommitAdjust().then((saved) => {
+      if (saved) onAdjustDraft(draftFor(slot));
+    });
+  };
+  const change = (update: (adjust: PieceAdjust) => PieceAdjust) => {
+    if (!adjustDraft) return;
+    onAdjustDraft({
+      ...adjustDraft,
+      adjust: clampAdjust(update(adjustDraft.adjust)),
+    });
+  };
+  const finish = async () => {
+    if (await onCommitAdjust()) setAdjusting(false);
+  };
+
+  const gestureCentre = (points: Iterable<{ x: number; y: number }>) => {
+    const list = [...points];
+    const x = list.reduce((sum, point) => sum + point.x, 0) / list.length;
+    const y = list.reduce((sum, point) => sum + point.y, 0) / list.length;
+    const spread =
+      list.length > 1
+        ? Math.hypot(list[0].x - list[1].x, list[0].y - list[1].y)
+        : 0;
+    return { x, y, spread };
+  };
+  // Each change in the number of fingers restarts the gesture from the
+  // current adjustment, so lifting one finger of a pinch does not jump.
+  const restartGesture = (current: Gesture) => {
+    current.start = current.latest;
+    current.origin = gestureCentre(current.pointers.values());
+  };
+  const piecePointerDown = (
+    event: React.PointerEvent<HTMLDivElement>,
+    slot: OutfitSlot,
+    anchor: AnchorBox,
+  ) => {
+    if (!adjusting || event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    // Touching another piece first saves the current one; dragging starts
+    // with the next touch.
+    if (adjustDraft && adjustDraft.itemId !== slot.itemId) {
+      select(slot);
+      return;
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (gesture.current?.itemId !== slot.itemId) {
+      const draft = adjustDraft ?? draftFor(slot);
+      if (!adjustDraft) onAdjustDraft(draft);
+      gesture.current = {
+        itemId: slot.itemId,
+        scope: draft.scope,
+        anchor,
+        pointers: new Map(),
+        start: draft.adjust,
+        latest: draft.adjust,
+        origin: { x: 0, y: 0, spread: 0 },
+      };
+    }
+    gesture.current.pointers.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+    });
+    restartGesture(gesture.current);
+  };
+  const piecePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const current = gesture.current;
+    const rect = surface.current?.getBoundingClientRect();
+    if (!current || !rect || !current.pointers.has(event.pointerId)) return;
+    current.pointers.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+    });
+    const now = gestureCentre(current.pointers.values());
+    const boxWidth =
+      (current.anchor.width / mannequinViewBox.width) * rect.width;
+    const boxHeight =
+      (current.anchor.height / mannequinViewBox.height) * rect.height;
+    const next = clampAdjust({
+      x: current.start.x + (now.x - current.origin.x) / boxWidth,
+      y: current.start.y + (now.y - current.origin.y) / boxHeight,
+      scale:
+        now.spread && current.origin.spread
+          ? current.start.scale * (now.spread / current.origin.spread)
+          : current.start.scale,
+    });
+    current.latest = next;
+    onAdjustDraft({
+      itemId: current.itemId,
+      adjust: next,
+      scope: adjustDraft?.scope ?? current.scope,
+    });
+  };
+  const piecePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const current = gesture.current;
+    if (!current?.pointers.delete(event.pointerId)) return;
+    if (current.pointers.size) restartGesture(current);
+    else gesture.current = null;
+  };
+  const pieceKeyDown = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    slot: OutfitSlot,
+  ) => {
+    if (!adjusting) return;
+    const step = event.shiftKey ? moveStep * 5 : moveStep;
+    const moves: Record<string, (adjust: PieceAdjust) => PieceAdjust> = {
+      ArrowLeft: (adjust) => ({ ...adjust, x: adjust.x - step }),
+      ArrowRight: (adjust) => ({ ...adjust, x: adjust.x + step }),
+      ArrowUp: (adjust) => ({ ...adjust, y: adjust.y - step }),
+      ArrowDown: (adjust) => ({ ...adjust, y: adjust.y + step }),
+      "+": (adjust) => ({ ...adjust, scale: adjust.scale + scaleStep }),
+      "=": (adjust) => ({ ...adjust, scale: adjust.scale + scaleStep }),
+      "-": (adjust) => ({ ...adjust, scale: adjust.scale - scaleStep }),
+    };
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      select(slot);
+      return;
+    }
+    if (event.key === "Escape" && selected === slot.itemId) {
+      event.preventDefault();
+      onAdjustDraft(null);
+      return;
+    }
+    const move = moves[event.key];
+    if (!move) return;
+    event.preventDefault();
+    if (selected !== slot.itemId) {
+      select(slot);
+      return;
+    }
+    change(move);
+  };
 
   const downloadPng = async () => {
     setExporting(true);
@@ -902,9 +1173,13 @@ function OutfitPreview({
     <div className="grid gap-4 lg:sticky lg:top-6">
       <div
         aria-label={t("preview")}
-        className="bg-muted/50 border-border relative mx-auto aspect-[240/600] w-full max-w-[16rem] overflow-hidden rounded-xl border"
+        className={cn(
+          "bg-muted/50 border-border relative mx-auto aspect-[240/600] w-full max-w-[16rem] overflow-hidden rounded-xl border",
+          adjusting && "touch-none",
+        )}
         data-testid="outfit-preview"
-        role="img"
+        ref={surface}
+        role={adjusting ? "group" : "img"}
       >
         <Mannequin
           className="absolute inset-0 size-full"
@@ -912,14 +1187,34 @@ function OutfitPreview({
           settings={settings}
         />
         <AnimatePresence>
-          {placed.map(({ slot, box }) => {
+          {placed.map(({ slot, box, anchor }) => {
             const item = itemMap.get(slot.itemId);
             if (!item) return null;
+            const active = selected === slot.itemId;
             return (
               <motion.div
                 animate={{ opacity: 1, scale: 1 }}
-                className="absolute"
+                aria-label={
+                  adjusting
+                    ? t("adjustPiece", { item: itemName(item) })
+                    : undefined
+                }
+                aria-pressed={adjusting ? active : undefined}
+                className={cn(
+                  "absolute",
+                  adjusting &&
+                    "focus-visible:outline-ring cursor-grab rounded-sm outline-offset-2 focus-visible:outline-2 active:cursor-grabbing",
+                  active && "outline-primary outline-2 outline-dashed",
+                )}
                 data-testid={`outfit-piece-${item.id}`}
+                onKeyDown={(event) => pieceKeyDown(event, slot)}
+                onLostPointerCapture={piecePointerUp}
+                onPointerCancel={piecePointerUp}
+                onPointerDown={(event) => piecePointerDown(event, slot, anchor)}
+                onPointerMove={piecePointerMove}
+                onPointerUp={piecePointerUp}
+                role={adjusting ? "button" : undefined}
+                tabIndex={adjusting ? 0 : undefined}
                 exit={{ opacity: 0, scale: 0.96 }}
                 initial={{ opacity: 0, scale: 0.96 }}
                 key={slot.itemId}
@@ -932,8 +1227,8 @@ function OutfitPreview({
                 transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
               >
                 <WardrobeImage
-                  alt={itemName(item)}
-                  className="size-full bg-transparent"
+                  alt={adjusting ? "" : itemName(item)}
+                  className="pointer-events-none size-full bg-transparent select-none"
                   eager
                   errorLabel={t("unavailableItem")}
                   fit="contain"
@@ -988,6 +1283,22 @@ function OutfitPreview({
           </p>
         )}
       </div>
+
+      <AdjustPanel
+        adjusting={adjusting}
+        draft={adjustDraft}
+        itemMap={itemMap}
+        itemName={itemName}
+        onChange={change}
+        onDone={finish}
+        onScope={(scope) =>
+          adjustDraft && onAdjustDraft({ ...adjustDraft, scope })
+        }
+        onSelect={select}
+        onStart={() => setAdjusting(true)}
+        ordered={ordered}
+        status={adjustStatus}
+      />
 
       <div className="grid gap-2">
         <Button
@@ -1049,6 +1360,247 @@ function OutfitPreview({
         )}
       </div>
     </div>
+  );
+}
+
+function AdjustPanel({
+  adjusting,
+  draft,
+  ordered,
+  itemMap,
+  itemName,
+  status,
+  onStart,
+  onSelect,
+  onChange,
+  onScope,
+  onDone,
+}: {
+  adjusting: boolean;
+  draft: AdjustDraft | null;
+  ordered: OutfitSlot[];
+  itemMap: ReadonlyMap<string, WardrobeItem>;
+  itemName: (item: WardrobeItem) => string;
+  status: "idle" | "saving" | "error";
+  onStart: () => void;
+  onSelect: (slot: OutfitSlot) => void;
+  onChange: (update: (adjust: PieceAdjust) => PieceAdjust) => void;
+  onScope: (scope: AdjustDraft["scope"]) => void;
+  onDone: () => Promise<void>;
+}) {
+  const t = useTranslations("Outfits");
+  if (!adjusting) {
+    return (
+      <Button
+        className="justify-self-start"
+        disabled={!ordered.length}
+        onClick={onStart}
+        type="button"
+        variant="outline"
+      >
+        <Move aria-hidden />
+        {t("adjust")}
+      </Button>
+    );
+  }
+  const item = draft ? itemMap.get(draft.itemId) : undefined;
+  const name = item ? itemName(item) : "";
+  const move = (dx: number, dy: number) =>
+    onChange((adjust) => ({
+      ...adjust,
+      x: adjust.x + dx * moveStep,
+      y: adjust.y + dy * moveStep,
+    }));
+  const resize = (direction: number) =>
+    onChange((adjust) => ({
+      ...adjust,
+      scale: adjust.scale + direction * scaleStep,
+    }));
+  const scopeOption =
+    "border-border has-checked:border-primary has-checked:bg-primary/10 has-focus-visible:ring-ring/50 flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm has-focus-visible:ring-3";
+
+  return (
+    <section
+      aria-labelledby="outfit-adjust-title"
+      className="border-border grid gap-4 rounded-xl border p-4"
+      data-testid="outfit-adjust"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h4 className="text-sm font-medium" id="outfit-adjust-title">
+          {t("adjustTitle")}
+        </h4>
+        <Button
+          disabled={status === "saving"}
+          onClick={() => void onDone()}
+          size="sm"
+          type="button"
+        >
+          {status === "saving" ? (
+            <LoaderCircle aria-hidden className="animate-spin" />
+          ) : (
+            <Check aria-hidden />
+          )}
+          {t("adjustDone")}
+        </Button>
+      </div>
+      <p className="text-muted-foreground text-sm">{t("adjustHint")}</p>
+
+      <ul aria-label={t("adjustChoose")} className="flex flex-wrap gap-1.5">
+        {ordered.map((slot) => {
+          const candidate = itemMap.get(slot.itemId);
+          if (!candidate) return null;
+          const active = draft?.itemId === slot.itemId;
+          return (
+            <li key={slot.itemId}>
+              <button
+                aria-pressed={active}
+                className={cn(
+                  "border-border hover:bg-muted focus-visible:ring-ring/50 flex min-h-11 items-center gap-2 rounded-full border py-1 pr-3 pl-1 text-sm transition-colors outline-none focus-visible:ring-3",
+                  active && "border-primary bg-primary/10",
+                )}
+                onClick={() => onSelect(slot)}
+                type="button"
+              >
+                <WardrobeImage
+                  alt=""
+                  className="size-8 shrink-0 rounded-full"
+                  errorLabel=""
+                  path={candidate.imageThumb}
+                />
+                <span className="max-w-[10rem] truncate">
+                  {itemName(candidate)}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+
+      {draft && item ? (
+        <div className="grid gap-4">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+            <div
+              aria-label={t("adjustMoveGroup", { item: name })}
+              className="grid grid-cols-3 gap-1"
+              role="group"
+            >
+              <span />
+              <Button
+                aria-label={t("moveUp")}
+                onClick={() => move(0, -1)}
+                size="icon"
+                type="button"
+                variant="outline"
+              >
+                <ArrowUp aria-hidden />
+              </Button>
+              <span />
+              <Button
+                aria-label={t("moveLeft")}
+                onClick={() => move(-1, 0)}
+                size="icon"
+                type="button"
+                variant="outline"
+              >
+                <ArrowLeft aria-hidden />
+              </Button>
+              <Button
+                aria-label={t("resetPosition")}
+                onClick={() => onChange(() => identityAdjust)}
+                size="icon"
+                type="button"
+                variant="ghost"
+              >
+                <RotateCcw aria-hidden />
+              </Button>
+              <Button
+                aria-label={t("moveRight")}
+                onClick={() => move(1, 0)}
+                size="icon"
+                type="button"
+                variant="outline"
+              >
+                <ArrowRight aria-hidden />
+              </Button>
+              <span />
+              <Button
+                aria-label={t("moveDown")}
+                onClick={() => move(0, 1)}
+                size="icon"
+                type="button"
+                variant="outline"
+              >
+                <ArrowDown aria-hidden />
+              </Button>
+              <span />
+            </div>
+            <div
+              aria-label={t("adjustSizeGroup", { item: name })}
+              className="flex items-center gap-1"
+              role="group"
+            >
+              <Button
+                aria-label={t("smaller")}
+                onClick={() => resize(-1)}
+                size="icon"
+                type="button"
+                variant="outline"
+              >
+                <Minus aria-hidden />
+              </Button>
+              <output
+                aria-live="polite"
+                className="w-14 text-center text-sm tabular-nums"
+                data-testid="outfit-adjust-scale"
+              >
+                {Math.round(draft.adjust.scale * 100)}%
+              </output>
+              <Button
+                aria-label={t("larger")}
+                onClick={() => resize(1)}
+                size="icon"
+                type="button"
+                variant="outline"
+              >
+                <Plus aria-hidden />
+              </Button>
+            </div>
+          </div>
+          <fieldset className="grid gap-2">
+            <legend className="mb-1 text-sm font-medium">
+              {t("adjustScope")}
+            </legend>
+            <label className={scopeOption}>
+              <input
+                checked={draft.scope === "item"}
+                className="accent-primary"
+                name="outfit-adjust-scope"
+                onChange={() => onScope("item")}
+                type="radio"
+              />
+              {t("adjustScopeItem")}
+            </label>
+            <label className={scopeOption}>
+              <input
+                checked={draft.scope === "outfit"}
+                className="accent-primary"
+                name="outfit-adjust-scope"
+                onChange={() => onScope("outfit")}
+                type="radio"
+              />
+              {t("adjustScopeOutfit")}
+            </label>
+          </fieldset>
+        </div>
+      ) : (
+        <p className="text-muted-foreground text-sm">{t("adjustPick")}</p>
+      )}
+      {status === "error" && (
+        <p className="text-destructive text-sm" role="alert">
+          {t("adjustError")}
+        </p>
+      )}
+    </section>
   );
 }
 

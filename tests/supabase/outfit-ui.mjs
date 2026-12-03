@@ -127,10 +127,42 @@ async function pick(row, itemId) {
   throw new Error(`Could not reach ${itemId} in ${row}`);
 }
 
+// A piece's box as fractions of the preview, so positions can be compared
+// across viewports.
+async function relativeBox(itemId) {
+  const preview = await page.getByTestId("outfit-preview").boundingBox();
+  const piece = await page.getByTestId(`outfit-piece-${itemId}`).boundingBox();
+  return {
+    x: (piece.x - preview.x) / preview.width,
+    y: (piece.y - preview.y) / preview.height,
+    width: piece.width / preview.width,
+    height: piece.height / preview.height,
+  };
+}
+
+function assertSameBox(actual, expected, message) {
+  for (const key of ["x", "y", "width", "height"]) {
+    assert.ok(
+      Math.abs(actual[key] - expected[key]) < 0.01,
+      `${message}: ${key} ${actual[key]} != ${expected[key]}`,
+    );
+  }
+}
+
+async function itemAdjust(itemId) {
+  const { data, error } = await user
+    .from("item")
+    .select("anchor_adjust")
+    .eq("id", itemId)
+    .single();
+  if (error) throw error;
+  return data.anchor_adjust;
+}
+
 async function savedSlots(outfitId) {
   const { data, error } = await user
     .from("outfit_item")
-    .select("item_id, zone, layer_index, position")
+    .select("item_id, zone, layer_index, position, transform")
     .eq("outfit_id", outfitId)
     .is("deleted_at", null);
   if (error) throw error;
@@ -328,6 +360,12 @@ try {
   // Accessories: several per zone, capped by the approved limits.
   await toAccessories.click();
   const accessories = page.getByTestId("outfit-accessories");
+  // Accessories are optional: skipping goes straight to saving.
+  await accessories.getByRole("button", { name: "Skip accessories" }).click();
+  const skipDialog = page.getByRole("dialog", { name: "Save outfit" });
+  await expect(skipDialog).toBeVisible();
+  await skipDialog.getByText("Cancel", { exact: true }).click();
+  await expect(skipDialog).toHaveCount(0);
   await accessories
     .getByRole("button", { name: "Add accessory: Head" })
     .click();
@@ -411,6 +449,101 @@ try {
     window.Worker = worker;
   }, originalWorker);
 
+  // Manual placement: dragging and pinching save the item's default, the
+  // buttons adjust one piece only for this outfit.
+  const sneakersBefore = await relativeBox(ids.sneakers);
+  await creator.getByRole("button", { name: "Adjust position" }).click();
+  const adjustPanel = page.getByTestId("outfit-adjust");
+  const sneakersPiece = page.getByTestId(`outfit-piece-${ids.sneakers}`);
+  const start = await sneakersPiece.boundingBox();
+  const centre = {
+    x: start.x + start.width / 2,
+    y: start.y + start.height / 2,
+  };
+  await page.mouse.move(centre.x, centre.y);
+  await page.mouse.down();
+  await page.mouse.move(centre.x + 12, centre.y - 30, { steps: 6 });
+  await page.mouse.up();
+  await expect(sneakersPiece).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    adjustPanel.getByLabel("This item, in every outfit"),
+  ).toBeChecked();
+  const dragged = await relativeBox(ids.sneakers);
+  assert.ok(dragged.y < sneakersBefore.y - 0.02, "The drag did not move up.");
+  assert.ok(
+    dragged.x > sneakersBefore.x + 0.01,
+    "The drag did not move right.",
+  );
+
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Emulation.setTouchEmulationEnabled", {
+    enabled: true,
+    maxTouchPoints: 2,
+  });
+  const pinchAt = await sneakersPiece.boundingBox();
+  const pinchCentre = {
+    x: pinchAt.x + pinchAt.width / 2,
+    y: pinchAt.y + pinchAt.height / 2,
+  };
+  const fingers = (spread) => [
+    { x: pinchCentre.x - spread, y: pinchCentre.y, id: 0 },
+    { x: pinchCentre.x + spread, y: pinchCentre.y, id: 1 },
+  ];
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: fingers(10),
+  });
+  for (const spread of [12, 14, 16, 18, 20]) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: fingers(spread),
+    });
+  }
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await touch.detach();
+  await expect(adjustPanel.getByTestId("outfit-adjust-scale")).toHaveText(
+    "200%",
+  );
+  await adjustPanel.getByRole("button", { name: "Done" }).click();
+  await expect(adjustPanel).toHaveCount(0);
+  await expect
+    .poll(async () => (await itemAdjust(ids.sneakers))?.scale)
+    .toBe(2);
+  const sneakersAdjust = await itemAdjust(ids.sneakers);
+  assert.ok(sneakersAdjust.y < 0 && sneakersAdjust.x > 0);
+
+  await creator.getByRole("button", { name: "Adjust position" }).click();
+  await adjustPanel
+    .getByRole("button", { name: "Necklace · Yellow", exact: true })
+    .click();
+  await adjustPanel.getByLabel("Only this outfit").check();
+  await adjustPanel.getByRole("button", { name: "Move right" }).click();
+  await adjustPanel.getByRole("button", { name: "Make larger" }).click();
+  await adjustPanel.getByRole("button", { name: "Make larger" }).click();
+  await expect(adjustPanel.getByTestId("outfit-adjust-scale")).toHaveText(
+    "110%",
+  );
+  // Keyboard alternative on the focused piece.
+  const necklacePiece = page.getByTestId(`outfit-piece-${ids.necklace}`);
+  await necklacePiece.focus();
+  await page.keyboard.press("ArrowUp");
+  if (screenshot) {
+    await page.screenshot({
+      path: screenshot.replace(".png", "-adjust.png"),
+      fullPage: true,
+    });
+  }
+  await adjustPanel.getByRole("button", { name: "Done" }).click();
+  await expect(adjustPanel).toHaveCount(0);
+  const adjustedBoxes = {
+    sneakers: await relativeBox(ids.sneakers),
+    necklace: await relativeBox(ids.necklace),
+  };
+  assert.deepEqual(await itemAdjust(ids.necklace), {});
+
   // Save.
   await accessories.getByRole("button", { name: "Save outfit" }).click();
   const dialog = page.getByRole("dialog", { name: "Save outfit" });
@@ -452,6 +585,12 @@ try {
       .sort(),
     [0, 1],
   );
+  for (const slot of stored) {
+    assert.deepEqual(
+      slot.transform,
+      slot.item_id === ids.necklace ? { x: 0.02, y: -0.02, scale: 1.1 } : {},
+    );
+  }
 
   // An archived piece shows up as unavailable when the outfit is reopened.
   const archived = await user
@@ -478,6 +617,20 @@ try {
   ).toBeVisible();
   await expect(page.getByTestId(`outfit-piece-${ids.hat}`)).toHaveCount(0);
   await expect(page.getByTestId(`outfit-piece-${ids.dress}`)).toBeVisible();
+  // Adjustments come back the same after reopening and on another viewport.
+  for (const viewport of [null, { width: 1280, height: 900 }]) {
+    if (viewport) await page.setViewportSize(viewport);
+    await expect(
+      page.getByTestId(`outfit-piece-${ids.necklace}`),
+    ).toBeVisible();
+    for (const name of ["sneakers", "necklace"]) {
+      assertSameBox(
+        await relativeBox(ids[name]),
+        adjustedBoxes[name],
+        `${name} on ${viewport ? "desktop" : "reopen"}`,
+      );
+    }
+  }
   await expect(toAccessories).toBeDisabled();
   await creator
     .getByRole("button", { name: "Remove unavailable slots" })
@@ -491,7 +644,7 @@ try {
   }
 
   console.log(
-    "Outfit UI guided, free, conflict, hosiery, accessory, PNG export, thumbnail, save and reopen flows passed.",
+    "Outfit UI guided, free, conflict, hosiery, accessory, adjustment, PNG export, thumbnail, save and reopen flows passed.",
   );
 } catch (error) {
   if (page && screenshot) {

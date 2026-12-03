@@ -16,6 +16,10 @@ import {
   type SleeveLength,
 } from "./attributes";
 import { wardrobeColorPalette, type WardrobeColorKey } from "./color-palette";
+import {
+  parsePieceAdjust,
+  type PieceAdjust,
+} from "@/features/outfits/piece-adjust";
 import { inferItemSeason } from "./season-rules";
 
 export type ItemColor = {
@@ -70,10 +74,11 @@ export type WardrobeItem = {
   updatedAt: string;
   version: number;
   deletedAt: string | null;
+  anchorAdjust: PieceAdjust | null;
 };
 
 export const itemColumns =
-  "id, category_id, colors, materials, pattern, sleeve_length, seasons, warmth, occasions, status, brand, size, price, purchased_at, notes, image_version_id, image_thumb, image_cutout, image_original, image_is_cutout, image_hash, archived_at, created_at, updated_at, version, deleted_at";
+  "id, category_id, colors, materials, pattern, sleeve_length, seasons, warmth, occasions, status, brand, size, price, purchased_at, notes, image_version_id, image_thumb, image_cutout, image_original, image_is_cutout, image_hash, anchor_adjust, archived_at, created_at, updated_at, version, deleted_at";
 
 export type DraftProblem = "category" | "colors" | "seasons" | "price" | "date";
 
@@ -355,5 +360,6 @@ export function parseItemRow(row: unknown): WardrobeItem | null {
     updatedAt: value.updated_at,
     version: typeof value.version === "number" ? value.version : 1,
     deletedAt: nullableString(value.deleted_at),
+    anchorAdjust: parsePieceAdjust(value.anchor_adjust),
   };
 }

@@ -6,6 +6,11 @@ import {
   layoutOutfitPieces,
   outfitThumbnailDimension,
 } from "../../src/features/outfits/outfit-composition";
+import {
+  adjustToJson,
+  effectiveAdjust,
+  parsePieceAdjust,
+} from "../../src/features/outfits/piece-adjust";
 
 describe("outfit composition", () => {
   const { anchors } = calculateMannequin({});
@@ -54,5 +59,53 @@ describe("outfit composition", () => {
 
     expect(Math.max(size.width, size.height)).toBe(400);
     expect(size.width / size.height).toBeCloseTo(240 / 600);
+  });
+
+  it("moves and scales a piece relative to its anchor box", () => {
+    const shirt = { itemId: "shirt", zone: "upper" as const, layerIndex: 1 };
+    const [piece] = layoutOutfitPieces([shirt], anchors, () => ({
+      x: 0.1,
+      y: -0.2,
+      scale: 1.5,
+    }));
+    const box = anchors.upper;
+
+    expect(piece.anchor).toEqual(box);
+    expect(piece.box.width).toBeCloseTo(box.width * 1.5);
+    expect(piece.box.height).toBeCloseTo(box.height * 1.5);
+    // The centre moves by the offset, in fractions of the box size.
+    expect(piece.box.x + piece.box.width / 2).toBeCloseTo(
+      box.x + box.width / 2 + box.width * 0.1,
+    );
+    expect(piece.box.y + piece.box.height / 2).toBeCloseTo(
+      box.y + box.height / 2 - box.height * 0.2,
+    );
+  });
+
+  it("prefers the outfit override over the item adjustment", () => {
+    const item = { x: 0.2, y: 0, scale: 1.2 };
+
+    expect(effectiveAdjust({}, item)).toEqual(item);
+    expect(effectiveAdjust({ x: 0, y: 0, scale: 1 }, item)).toEqual({
+      x: 0,
+      y: 0,
+      scale: 1,
+    });
+    expect(effectiveAdjust(undefined, null)).toEqual({ x: 0, y: 0, scale: 1 });
+  });
+
+  it("clamps stored adjustments and keeps the identity override explicit", () => {
+    expect(parsePieceAdjust({ x: 5, y: -0.12345, scale: 10 })).toEqual({
+      x: 0.75,
+      y: -0.123,
+      scale: 2.5,
+    });
+    expect(parsePieceAdjust({ x: 1 })).toBeNull();
+    expect(adjustToJson({ x: 0, y: 0, scale: 1 })).toEqual({});
+    expect(adjustToJson({ x: 0, y: 0, scale: 1 }, true)).toEqual({
+      x: 0,
+      y: 0,
+      scale: 1,
+    });
   });
 });

@@ -5,10 +5,14 @@ import {
   type AnchorBox,
   type MannequinShapes,
 } from "./mannequin-geometry";
+import { adjustBox, identityAdjust, type PieceAdjust } from "./piece-adjust";
 
 export type PlacedPiece<T extends OutfitSlot = OutfitSlot> = {
   slot: T;
+  // Where the piece is drawn, after its manual adjustment.
   box: AnchorBox;
+  // The automatic placement the adjustment is relative to.
+  anchor: AnchorBox;
 };
 
 export type CompositionScene = {
@@ -28,6 +32,7 @@ export const outfitThumbnailDimension = 400;
 export function layoutOutfitPieces<T extends OutfitSlot>(
   slots: readonly T[],
   anchors: Readonly<Record<Zone, AnchorBox>>,
+  adjustOf: (slot: T) => PieceAdjust = () => identityAdjust,
 ): PlacedPiece<T>[] {
   const ordered = orderOutfitLayers(slots);
   const counts = new Map<Zone, number>();
@@ -41,9 +46,12 @@ export function layoutOutfitPieces<T extends OutfitSlot>(
     const order = seen.get(slot.zone) ?? 0;
     seen.set(slot.zone, order + 1);
     const accessory = slot.layerIndex === 0 && slot.zone !== "lower";
-    if (!accessory || count < 2) return { slot, box };
     const width = box.width / count;
-    return { slot, box: { ...box, x: box.x + width * order, width } };
+    const anchor =
+      accessory && count > 1
+        ? { ...box, x: box.x + width * order, width }
+        : box;
+    return { slot, anchor, box: adjustBox(anchor, adjustOf(slot)) };
   });
 }
 

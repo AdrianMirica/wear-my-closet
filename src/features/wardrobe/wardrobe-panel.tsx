@@ -807,6 +807,9 @@ function Wardrobe({
         initial={screen.outfit}
         items={items}
         key={screen.outfit?.id ?? screen.key}
+        onAdjustItem={(item, adjust) =>
+          changeItem(item, { anchor_adjust: adjust })
+        }
         onClose={() =>
           setScreen(screen.outfit ? { kind: "outfits" } : { kind: "list" })
         }

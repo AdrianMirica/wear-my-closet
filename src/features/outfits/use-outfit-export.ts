@@ -9,6 +9,7 @@ import {
   layoutOutfitPieces,
 } from "./outfit-composition";
 import { exportOutfit } from "./outfit-export";
+import type { PieceAdjust } from "./piece-adjust";
 import {
   OutfitExportError,
   type OutfitExportFormat,
@@ -23,17 +24,20 @@ export function useOutfitExport(
   settings: MannequinSettings,
   slots: readonly OutfitSlot[],
   itemMap: ReadonlyMap<string, WardrobeItem>,
+  adjustOf: (slot: OutfitSlot) => PieceAdjust,
 ) {
   const imageBlob = useWardrobeImageBlob();
   return useCallback(
     async (formats: OutfitExportFormat[]) => {
       const figure = calculateMannequin(settings);
-      const pieces = layoutOutfitPieces(slots, figure.anchors).flatMap(
-        ({ slot, box }) => {
-          const item = itemMap.get(slot.itemId);
-          return item ? [{ box, path: item.imageCutout }] : [];
-        },
-      );
+      const pieces = layoutOutfitPieces(
+        slots,
+        figure.anchors,
+        adjustOf,
+      ).flatMap(({ slot, box }) => {
+        const item = itemMap.get(slot.itemId);
+        return item ? [{ box, path: item.imageCutout }] : [];
+      });
       let images: Blob[];
       try {
         images = await Promise.all(pieces.map(({ path }) => imageBlob(path)));
@@ -50,6 +54,6 @@ export function useOutfitExport(
         formats,
       });
     },
-    [imageBlob, itemMap, settings, slots],
+    [adjustOf, imageBlob, itemMap, settings, slots],
   );
 }
