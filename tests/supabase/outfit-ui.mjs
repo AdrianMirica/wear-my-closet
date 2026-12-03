@@ -636,6 +636,34 @@ try {
     .getByRole("button", { name: "Remove unavailable slots" })
     .click();
   await expect(toAccessories).toBeEnabled();
+
+  // Saving a new mannequin in Settings redraws the open creator without
+  // dropping the pieces or the selections.
+  const creatorTorso = creator.getByTestId("mannequin-torso");
+  const torsoBefore = await creatorTorso.boundingBox();
+  const profileForm = page.locator("form", {
+    has: page.getByRole("button", { name: "Save profile" }),
+  });
+  await profileForm.getByLabel("Name").fill("Outfit tester");
+  await profileForm.getByLabel("Build").selectOption("full");
+  await profileForm.getByRole("button", { name: "Save profile" }).click();
+  await expect(page.getByText("Profile saved.")).toBeVisible();
+  await expect
+    .poll(async () => (await creatorTorso.boundingBox()).width)
+    .toBeGreaterThan(torsoBefore.width + 1);
+  await expect(
+    creator.getByRole("heading", { name: "Edit outfit" }),
+  ).toBeVisible();
+  for (const name of ["dress", "sneakers", "necklace"]) {
+    await expect(page.getByTestId(`outfit-piece-${ids[name]}`)).toBeVisible();
+  }
+  await expect(toAccessories).toBeEnabled();
+  const mannequin = await user
+    .from("profile")
+    .select("mannequin_config")
+    .single();
+  if (mannequin.error) throw mannequin.error;
+  assert.equal(mannequin.data.mannequin_config.build, "full");
   if (screenshot) {
     await page.screenshot({
       path: screenshot.replace(".png", "-reopened.png"),
@@ -644,7 +672,7 @@ try {
   }
 
   console.log(
-    "Outfit UI guided, free, conflict, hosiery, accessory, adjustment, PNG export, thumbnail, save and reopen flows passed.",
+    "Outfit UI guided, free, conflict, hosiery, accessory, adjustment, PNG export, thumbnail, save, reopen and mannequin change flows passed.",
   );
 } catch (error) {
   if (page && screenshot) {

@@ -43,6 +43,7 @@ import type { WardrobeItem } from "@/features/wardrobe/item-draft";
 import { WardrobeImage } from "@/features/wardrobe/wardrobe-image";
 import type { WardrobeCache } from "@/features/wardrobe/wardrobe-sync";
 import { Mannequin } from "./mannequin";
+import { onMannequinChange } from "./mannequin-events";
 import { useOutfitExport } from "./use-outfit-export";
 import {
   calculateMannequin,
@@ -255,6 +256,19 @@ export function OutfitCreator({
       active = false;
     };
   }, [cache, online, supabase, userId]);
+
+  useEffect(
+    () =>
+      onMannequinChange((mannequin) =>
+        setProfile((current) => {
+          if (!current) return current;
+          const updated = { ...current, mannequin };
+          cache?.queryClient.setQueryData(profileQueryKey, updated);
+          return updated;
+        }),
+      ),
+    [cache],
+  );
 
   const changeMode = (free: boolean) => {
     const next: BuilderMode = free ? "free" : "guided";

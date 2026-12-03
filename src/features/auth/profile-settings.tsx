@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Mannequin } from "@/features/outfits/mannequin";
+import { announceMannequin } from "@/features/outfits/mannequin-events";
 import { usePathname, useRouter } from "@/i18n/navigation";
 import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
@@ -142,6 +143,7 @@ export function ProfileSettings({
       }
       setProfile(result.data);
       setMannequinDraft(result.data.mannequin_config);
+      announceMannequin(result.data.mannequin_config);
       setSaved(true);
       if (preferredLocale !== locale) {
         router.replace(pathname, { locale: preferredLocale });
