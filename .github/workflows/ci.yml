@@ -98,6 +98,11 @@ jobs:
           SUPABASE_TEST_PROJECT_ID: wear-my-closet
         run: pnpm exec supabase status -o json | node tests/supabase/image-processing-quota.mjs
 
+      - name: Test outfit persistence
+        env:
+          SUPABASE_TEST_PROJECT_ID: wear-my-closet
+        run: pnpm exec supabase status -o json | node tests/supabase/outfits.mjs
+
       - name: Test account endpoints and concurrent deletion
         env:
           SUPABASE_TEST_PROJECT_ID: wear-my-closet

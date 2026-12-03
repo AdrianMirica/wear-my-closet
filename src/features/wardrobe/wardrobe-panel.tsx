@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 import { OutfitCreator } from "@/features/outfits/outfit-creator";
 import type { SavedOutfit } from "@/features/outfits/outfit-store";
 import { SavedOutfits } from "@/features/outfits/saved-outfits";
+import { useSavedOutfits } from "@/features/outfits/use-saved-outfits";
 import {
   groupCodes,
   materials,
@@ -269,6 +270,12 @@ function Wardrobe({
   const [conflicts, setConflicts] = useState<WardrobeConflict[]>([]);
   const [rejected, setRejected] = useState(false);
   const [missingImages, setMissingImages] = useState(0);
+  const savedOutfits = useSavedOutfits({ cache, supabase, userId });
+  const syncOutfits = savedOutfits.sync;
+  const outfitIssues = [...savedOutfits.states.values()].filter(
+    (state) => state !== "pending",
+  ).length;
+  const outfitsPending = savedOutfits.states.size - outfitIssues;
 
   const categoryMap = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
@@ -334,6 +341,7 @@ function Wardrobe({
           setItems(loadedItems);
           setLoad("ready");
           afterSync();
+          await syncOutfits();
         } catch (error) {
           if (background) throw error;
           if (mounted.current) setLoad("error");
@@ -356,6 +364,8 @@ function Wardrobe({
           await syncWardrobe(supabase, cache);
           const flushed = await flushQueue(supabase, cache);
           if (flushed.rejected && mounted.current) setRejected(true);
+          // Items first: queued outfits may refer to item edits.
+          await syncOutfits();
           const view = await showCached();
           if (mounted.current) setLoad("ready");
           afterSync();
@@ -383,7 +393,7 @@ function Wardrobe({
         syncing.current = null;
       }
     },
-    [afterSync, cache, showCached, supabase],
+    [afterSync, cache, showCached, supabase, syncOutfits],
   );
 
   useEffect(() => {
@@ -392,6 +402,15 @@ function Wardrobe({
       .then(() => refresh(true))
       .catch(() => undefined);
   }, [reconnects, refresh]);
+
+  // Outfits saved on another device show up when the list is opened.
+  const showingOutfits = screen.kind === "outfits";
+  useEffect(() => {
+    if (!showingOutfits || !online) return;
+    void Promise.resolve()
+      .then(syncOutfits)
+      .catch(() => undefined);
+  }, [online, showingOutfits, syncOutfits]);
 
   const activeCount = items.filter(
     (item) => !item.deletedAt && !item.archivedAt,
@@ -749,8 +768,10 @@ function Wardrobe({
       missingImages={missingImages}
       onDismissRejected={() => setRejected(false)}
       onResolve={(conflict, keep) => void resolve(conflict, keep)}
+      onReviewOutfits={() => setScreen({ kind: "outfits" })}
       online={online}
-      pending={pendingIds.size - conflicts.length}
+      outfitIssues={screen.kind === "outfits" ? 0 : outfitIssues}
+      pending={pendingIds.size - conflicts.length + outfitsPending}
       rejected={rejected}
     />
   );
@@ -813,6 +834,11 @@ function Wardrobe({
         onClose={() =>
           setScreen(screen.outfit ? { kind: "outfits" } : { kind: "list" })
         }
+        onSaveOutfit={
+          cache || online
+            ? (request) => savedOutfits.save(request, online)
+            : null
+        }
         online={online}
         supabase={supabase}
         userId={userId}
@@ -833,13 +859,22 @@ function Wardrobe({
           <h3 className="text-xl font-medium">{outfitText("savedOutfits")}</h3>
         </div>
         <SavedOutfits
-          cache={cache}
+          conflicts={savedOutfits.conflicts}
+          failed={savedOutfits.failed}
           items={items}
+          onDiscard={(id) =>
+            void savedOutfits.discard(id).catch(() => undefined)
+          }
           onOpen={(outfit) =>
             setScreen({ kind: "outfit", outfit, key: Date.now() })
           }
+          onResolve={(id, keep) =>
+            void savedOutfits.resolve(id, keep, online).catch(() => undefined)
+          }
+          onRetry={() => void syncOutfits()}
           online={online}
-          supabase={supabase}
+          outfits={savedOutfits.outfits}
+          states={savedOutfits.states}
         />
       </div>
     );
@@ -966,22 +1001,29 @@ function SyncStatus({
   conflicts,
   rejected,
   missingImages,
+  outfitIssues,
   categoryMap,
   onResolve,
   onDismissRejected,
+  onReviewOutfits,
 }: {
   online: boolean;
   pending: number;
   conflicts: WardrobeConflict[];
   rejected: boolean;
   missingImages: number;
+  outfitIssues: number;
   categoryMap: ReadonlyMap<string, Category>;
   onResolve: (conflict: WardrobeConflict, keep: "local" | "remote") => void;
   onDismissRejected: () => void;
+  onReviewOutfits: () => void;
 }) {
   const t = useTranslations("Wardrobe");
+  const outfitText = useTranslations("Outfits");
   const itemText = useItemText();
-  if (online && !pending && !conflicts.length && !rejected) return null;
+  if (online && !pending && !conflicts.length && !rejected && !outfitIssues) {
+    return null;
+  }
   return (
     <div className="grid gap-3" data-testid="wardrobe-sync-status">
       {(!online || pending > 0) && (
@@ -1037,6 +1079,17 @@ function SyncStatus({
           </div>
         </div>
       ))}
+      {outfitIssues > 0 && (
+        <div
+          className="border-destructive/40 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm"
+          role="alert"
+        >
+          <p>{outfitText("syncIssues", { count: outfitIssues })}</p>
+          <Button onClick={onReviewOutfits} type="button" variant="outline">
+            {outfitText("reviewOutfits")}
+          </Button>
+        </div>
+      )}
       {rejected && (
         <div
           className="border-destructive/40 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm"

@@ -602,6 +602,10 @@ try {
   await expect(
     wardrobeSection.getByRole("heading", { name: "Your wardrobe" }),
   ).toBeVisible({ timeout: 20_000 });
+  // The device has to know about the archived piece before the outfit opens.
+  await expect(wardrobeSection.getByText("9 items")).toBeVisible({
+    timeout: 20_000,
+  });
   await wardrobeSection.getByRole("button", { name: "Saved outfits" }).click();
   const saved = page.getByTestId("saved-outfits");
   await expect(saved.getByText("Red evening")).toBeVisible({ timeout: 20_000 });
@@ -664,6 +668,91 @@ try {
     .single();
   if (mannequin.error) throw mannequin.error;
   assert.equal(mannequin.data.mannequin_config.build, "full");
+
+  // Offline: the edit is kept on this device with its thumbnail and waits in
+  // the list. Another device changes the same outfit meanwhile, so after
+  // reconnecting the user chooses which version wins.
+  const outfitId = outfits[0].id;
+  await context.setOffline(true);
+  await toAccessories.click();
+  await accessories.getByRole("button", { name: "Save outfit" }).click();
+  await expect(
+    dialog.getByText("You are offline. The outfit is saved on this device"),
+  ).toBeVisible();
+  await dialog.getByLabel("Name (optional)").fill("Offline evening");
+  await dialog.getByRole("button", { name: "Save outfit" }).click();
+  await expect(
+    creator.getByText("The outfit is saved on this device and will sync"),
+  ).toBeVisible();
+  const elsewhere = await user.rpc("save_outfit", {
+    p_outfit_id: outfitId,
+    p_name: "Changed elsewhere",
+    p_occasions: ["casual"],
+    p_seasons: ["summer"],
+    p_is_favorite: true,
+    p_thumbnail_version_id: null,
+    p_items: (await savedSlots(outfitId)).filter(
+      (slot) => slot.item_id !== ids.hat,
+    ),
+  });
+  if (elsewhere.error) throw elsewhere.error;
+  await creator.getByRole("button", { name: "Close the creator" }).click();
+  await wardrobeSection.getByRole("button", { name: "Saved outfits" }).click();
+  const offlineRow = saved.locator("li", { hasText: "Offline evening" });
+  await expect(offlineRow).toHaveAttribute("data-sync-state", "pending");
+  await expect(offlineRow.getByText("Waiting to sync")).toBeVisible();
+  await expect(
+    offlineRow.getByRole("img", { name: "Thumbnail of Offline evening" }),
+  ).toBeVisible();
+
+  await context.setOffline(false);
+  await expect(offlineRow).toHaveAttribute("data-sync-state", "conflict", {
+    timeout: 20_000,
+  });
+  await offlineRow.getByRole("button", { name: "Keep my changes" }).click();
+  await expect(offlineRow).not.toHaveAttribute("data-sync-state", /./, {
+    timeout: 20_000,
+  });
+  const synced = await user
+    .from("outfit")
+    .select("name, is_favorite, thumbnail")
+    .eq("id", outfitId)
+    .single();
+  if (synced.error) throw synced.error;
+  assert.equal(synced.data.name, "Offline evening");
+  assert.equal(synced.data.is_favorite, false);
+  assert.notEqual(synced.data.thumbnail, outfits[0].thumbnail);
+  const syncedThumbnail = await user.storage
+    .from(bucket)
+    .download(synced.data.thumbnail);
+  if (syncedThumbnail.error) throw syncedThumbnail.error;
+  assert.deepEqual(
+    (await savedSlots(outfitId)).map((slot) => slot.item_id).sort(),
+    ["cardigan", "dress", "tights", "sneakers", "necklace", "scarf"]
+      .map((name) => ids[name])
+      .sort(),
+  );
+
+  // A second device sees the synced outfit and its thumbnail.
+  const otherDevice = await browser.newContext({
+    baseURL,
+    viewport: { width: 1280, height: 900 },
+  });
+  const otherPage = await otherDevice.newPage();
+  await otherPage.goto("/en");
+  await otherPage.getByLabel("Email address").fill(email);
+  await otherPage.getByLabel("Password", { exact: true }).fill(password);
+  await otherPage.getByRole("button", { name: "Sign in", exact: true }).click();
+  await otherPage
+    .locator("#wardrobe")
+    .getByRole("button", { name: "Saved outfits" })
+    .click({ timeout: 20_000 });
+  await expect(
+    otherPage
+      .getByTestId("saved-outfits")
+      .getByRole("img", { name: "Thumbnail of Offline evening" }),
+  ).toBeVisible({ timeout: 20_000 });
+  await otherDevice.close();
   if (screenshot) {
     await page.screenshot({
       path: screenshot.replace(".png", "-reopened.png"),
@@ -672,7 +761,7 @@ try {
   }
 
   console.log(
-    "Outfit UI guided, free, conflict, hosiery, accessory, adjustment, PNG export, thumbnail, save, reopen and mannequin change flows passed.",
+    "Outfit UI guided, free, conflict, hosiery, accessory, adjustment, PNG export, thumbnail, save, reopen, mannequin change and offline sync flows passed.",
   );
 } catch (error) {
   if (page && screenshot) {

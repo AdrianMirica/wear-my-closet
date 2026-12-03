@@ -517,6 +517,15 @@
     "open": "Open",
     "itemCount": "{count, plural, one {# piece} other {# pieces}}",
     "favoriteLabel": "Favourite",
-    "modeSaveError": "The mode was not saved to your profile."
+    "modeSaveError": "The mode was not saved to your profile.",
+    "saveOfflineQueued": "You are offline. The outfit is saved on this device and synced when you are back online.",
+    "savedOffline": "The outfit is saved on this device and will sync when the connection returns.",
+    "savedConflict": "The outfit was also changed on another device. Choose which version to keep in Saved outfits.",
+    "waitingToSync": "Waiting to sync",
+    "syncConflict": "This outfit was also changed on another device. Which version do you want to keep?",
+    "syncRejected": "This outfit could not be saved: a piece may no longer be available. Open it to fix it, or discard the changes.",
+    "discardChanges": "Discard changes",
+    "syncIssues": "{count, plural, one {One outfit saved offline needs your attention.} other {# outfits saved offline need your attention.}}",
+    "reviewOutfits": "Review outfits"
   }
 }

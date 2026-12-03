@@ -517,6 +517,15 @@
     "open": "Deschide",
     "itemCount": "{count, plural, one {# piesă} few {# piese} other {# de piese}}",
     "favoriteLabel": "Favorită",
-    "modeSaveError": "Modul nu a fost salvat în profil."
+    "modeSaveError": "Modul nu a fost salvat în profil.",
+    "saveOfflineQueued": "Ești offline. Ținuta se salvează pe acest dispozitiv și se sincronizează când revii online.",
+    "savedOffline": "Ținuta e salvată pe acest dispozitiv și se sincronizează când revine conexiunea.",
+    "savedConflict": "Ținuta a fost modificată și pe alt dispozitiv. Alege ce versiune păstrezi în Ținute salvate.",
+    "waitingToSync": "Așteaptă sincronizarea",
+    "syncConflict": "Ținuta a fost modificată și pe alt dispozitiv. Ce versiune păstrezi?",
+    "syncRejected": "Ținuta nu a putut fi salvată: este posibil ca o piesă să nu mai fie disponibilă. Deschide-o ca s-o corectezi sau renunță la modificări.",
+    "discardChanges": "Renunță la modificări",
+    "syncIssues": "{count, plural, one {O ținută salvată offline are nevoie de atenția ta.} few {# ținute salvate offline au nevoie de atenția ta.} other {# de ținute salvate offline au nevoie de atenția ta.}}",
+    "reviewOutfits": "Vezi ținutele"
   }
 }

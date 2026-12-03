@@ -31,7 +31,11 @@ export class WardrobeNetworkError extends Error {
 
 type Row = Record<string, unknown>;
 
-function check<T>(response: { data: T; error: unknown; status: number }): T {
+export function check<T>(response: {
+  data: T;
+  error: unknown;
+  status: number;
+}): T {
   if (response.error) {
     if (response.status === 0 || response.status >= 500) {
       throw new WardrobeNetworkError(response.error);

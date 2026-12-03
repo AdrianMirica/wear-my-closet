@@ -1,64 +1,41 @@
 "use client";
 
-import { Heart, LoaderCircle } from "lucide-react";
+import { CloudOff, Heart, LoaderCircle } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import type { WardrobeItem } from "@/features/wardrobe/item-draft";
 import { WardrobeImage } from "@/features/wardrobe/wardrobe-image";
-import type { WardrobeCache } from "@/features/wardrobe/wardrobe-sync";
 import { orderOutfitLayers, type OutfitSlot } from "./outfit-builder";
-import { loadOutfits, type SavedOutfit } from "./outfit-store";
-
-type Supabase = ReturnType<typeof createSupabaseBrowserClient>;
-
-const outfitsQueryKey = ["saved-outfits"] as const;
+import type { SavedOutfit } from "./outfit-store";
+import type { OutfitConflict, OutfitSyncState } from "./outfit-sync";
 
 export function SavedOutfits({
-  supabase,
-  cache,
+  outfits,
+  failed,
+  states,
+  conflicts,
   online,
   items,
   onOpen,
+  onRetry,
+  onResolve,
+  onDiscard,
 }: {
-  supabase: Supabase;
-  cache: WardrobeCache | null;
+  // Null until the first sync, or the device cache, has provided the list.
+  outfits: SavedOutfit[] | null;
+  failed: boolean;
+  states: ReadonlyMap<string, OutfitSyncState>;
+  conflicts: readonly OutfitConflict[];
   online: boolean;
   items: WardrobeItem[];
   onOpen: (outfit: SavedOutfit) => void;
+  onRetry: () => void;
+  onResolve: (outfitId: string, keep: "local" | "remote") => void;
+  onDiscard: (outfitId: string) => void;
 }) {
   const t = useTranslations("Outfits");
   const wardrobe = useTranslations("Wardrobe");
   const format = useFormatter();
-  const [outfits, setOutfits] = useState<SavedOutfit[] | null>(
-    () =>
-      cache?.queryClient.getQueryData<SavedOutfit[]>(outfitsQueryKey) ?? null,
-  );
-  const [failed, setFailed] = useState(false);
-
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (!online) return;
-    let active = true;
-    loadOutfits(supabase).then(
-      (loaded) => {
-        if (!active) return;
-        cache?.queryClient.setQueryData(outfitsQueryKey, loaded);
-        setOutfits(loaded);
-        setFailed(false);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [attempt, cache, online, supabase]);
-
-  const itemMap = new Map(items.map((item) => [item.id, item]));
 
   if (!outfits) {
     return failed || !online ? (
@@ -67,11 +44,7 @@ export function SavedOutfits({
           {t("savedLoadError")}
         </p>
         {online && (
-          <Button
-            onClick={() => setAttempt((value) => value + 1)}
-            type="button"
-            variant="outline"
-          >
+          <Button onClick={onRetry} type="button" variant="outline">
             {wardrobe("retry")}
           </Button>
         )}
@@ -86,6 +59,8 @@ export function SavedOutfits({
   if (!outfits.length) {
     return <p className="text-muted-foreground text-sm">{t("savedEmpty")}</p>;
   }
+  const conflictIds = new Set(conflicts.map((conflict) => conflict.outfitId));
+  const itemMap = new Map(items.map((item) => [item.id, item]));
   return (
     <ul
       className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
@@ -99,9 +74,11 @@ export function SavedOutfits({
           .toReversed()
           .flatMap((slot) => itemMap.get(slot.itemId) ?? [])
           .slice(0, 4);
+        const state = states.get(outfit.id);
         return (
           <li
             className="border-border bg-card grid gap-3 rounded-xl border p-4"
+            data-sync-state={state}
             key={outfit.id}
           >
             {outfit.thumbnail ? (
@@ -153,6 +130,46 @@ export function SavedOutfits({
                 />
               )}
             </div>
+            {state === "pending" && (
+              <p className="text-muted-foreground flex items-center gap-2 text-xs">
+                <CloudOff aria-hidden className="size-3.5" />
+                {t("waitingToSync")}
+              </p>
+            )}
+            {state === "conflict" && conflictIds.has(outfit.id) && (
+              <div className="grid gap-2 text-sm" role="alert">
+                <p>{t("syncConflict")}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    onClick={() => onResolve(outfit.id, "local")}
+                    type="button"
+                    variant="outline"
+                  >
+                    {wardrobe("keepMine")}
+                  </Button>
+                  <Button
+                    onClick={() => onResolve(outfit.id, "remote")}
+                    type="button"
+                    variant="outline"
+                  >
+                    {wardrobe("keepServer")}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {state === "rejected" && (
+              <div className="grid gap-2 text-sm" role="alert">
+                <p>{t("syncRejected")}</p>
+                <Button
+                  className="justify-self-start"
+                  onClick={() => onDiscard(outfit.id)}
+                  type="button"
+                  variant="ghost"
+                >
+                  {t("discardChanges")}
+                </Button>
+              </div>
+            )}
             <Button
               className="justify-self-start"
               onClick={() => onOpen(outfit)}

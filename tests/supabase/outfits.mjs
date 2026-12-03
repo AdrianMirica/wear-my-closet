@@ -256,6 +256,65 @@ async function testOutfitPersistence(alice, bob) {
   );
   assert.deepEqual(hidden, []);
 
+  // Bob can neither overwrite Alice's outfit through the save function nor
+  // change it directly.
+  const takeover = await save(bob, outfitId, [], { p_name: "Taken" });
+  assert.ok(takeover.error);
+  const directUpdate = await bob.user
+    .from("outfit")
+    .update({ name: "Taken" })
+    .eq("id", outfitId)
+    .select("id");
+  assert.ok(directUpdate.error || directUpdate.data.length === 0);
+  const directDelete = await bob.user
+    .from("outfit_item")
+    .delete()
+    .eq("outfit_id", outfitId)
+    .select("id");
+  assert.ok(directDelete.error || directDelete.data.length === 0);
+  const untouched = await dataOf(
+    alice.user
+      .from("outfit")
+      .select("name, version")
+      .eq("id", outfitId)
+      .single(),
+  );
+  assert.equal(untouched.name, "Blue outfit");
+  assert.equal(untouched.version, version);
+
+  // A save retried after a lost response reuses the outfit id, so it updates
+  // the same outfit instead of creating a second one.
+  const retrySlots = [
+    slot(dress, "whole", 1),
+    slot(tights, "lower", 0),
+    slot(shoes, "feet", 0),
+  ];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retried = await save(alice, outfitId, retrySlots, {
+      p_thumbnail_version_id: thumbnailVersion,
+    });
+    assert.equal(retried.error, null);
+  }
+  const owned = await dataOf(
+    alice.user.from("outfit").select("id").is("deleted_at", null),
+  );
+  assert.deepEqual(
+    owned.map(({ id }) => id),
+    [outfitId],
+  );
+  assert.equal(
+    (
+      await dataOf(
+        alice.user
+          .from("outfit_item")
+          .select("item_id")
+          .eq("outfit_id", outfitId)
+          .is("deleted_at", null),
+      )
+    ).length,
+    3,
+  );
+
   database(`delete from public.item where id = '${dress}'`);
   const retainedSlot = await dataOf(
     alice.user
@@ -301,7 +360,7 @@ try {
     saved.thumbnailVersion,
   );
   console.log(
-    "Outfit schema, atomic save, isolation and cleanup checks passed.",
+    "Outfit schema, atomic save, isolation, idempotent retry and cleanup checks passed.",
   );
 } finally {
   if (uploaded.length) {

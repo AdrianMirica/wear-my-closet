@@ -34,6 +34,11 @@ type CachedImage = {
   accessedAt: number;
 };
 
+export type OutfitSnapshot = {
+  outfits: Record<string, unknown>[];
+  sync: WardrobeSyncState | null;
+};
+
 export type WardrobeSnapshot = {
   items: Record<string, unknown>[];
   categories: Record<string, unknown>[];
@@ -59,6 +64,8 @@ class UserCacheDatabase extends Dexie {
   wardrobeCategories!: Table<CachedRow, [string, string]>;
   wardrobeSync!: Table<WardrobeSyncState, string>;
   wardrobeImages!: Table<CachedImage, [string, string]>;
+  outfits!: Table<CachedRow, [string, string]>;
+  outfitSync!: Table<WardrobeSyncState, string>;
 
   constructor() {
     super("wear-my-closet-user-cache");
@@ -75,7 +82,58 @@ class UserCacheDatabase extends Dexie {
       wardrobeSync: "userId",
       wardrobeImages: "[userId+path], userId, [userId+accessedAt]",
     });
+    this.version(4).stores({
+      outfits: "[userId+id], userId",
+      outfitSync: "userId",
+    });
   }
+}
+
+// A row only replaces the cached one when its version is not older, so a
+// slow response cannot undo a newer write.
+async function mergeRows(
+  table: Table<CachedRow, [string, string]>,
+  userId: string,
+  rows: readonly Record<string, unknown>[],
+  replace: boolean,
+) {
+  const entries = rows.flatMap((row) =>
+    typeof row.id === "string" ? [{ userId, id: row.id, row }] : [],
+  );
+  if (replace) {
+    await table.where("userId").equals(userId).delete();
+    await table.bulkPut(entries);
+    return;
+  }
+  const existing = await table.bulkGet(
+    entries.map((entry) => [userId, entry.id] as [string, string]),
+  );
+  await table.bulkPut(
+    entries.filter((entry, index) => {
+      const current = existing[index]?.row.version;
+      return (
+        typeof current !== "number" ||
+        typeof entry.row.version !== "number" ||
+        entry.row.version >= current
+      );
+    }),
+  );
+}
+
+async function mergeSync(
+  table: Table<WardrobeSyncState, string>,
+  userId: string,
+  change: Partial<Omit<WardrobeSyncState, "userId">>,
+) {
+  const current = await table.get(userId);
+  await table.put({
+    userId,
+    cursor: null,
+    reconciledAt: null,
+    syncedAt: null,
+    ...current,
+    ...change,
+  });
 }
 
 export async function resumeUserCache(userId: string) {
@@ -319,27 +377,12 @@ export async function openUserCache(
         async () => {
           await ensureCurrent();
           if (change.items) {
-            const entries = change.items.flatMap((row) =>
-              typeof row.id === "string" ? [{ userId, id: row.id, row }] : [],
+            await mergeRows(
+              db.wardrobeItems,
+              userId,
+              change.items,
+              change.replaceItems === true,
             );
-            if (change.replaceItems) {
-              await db.wardrobeItems.where("userId").equals(userId).delete();
-              await db.wardrobeItems.bulkPut(entries);
-            } else {
-              const existing = await db.wardrobeItems.bulkGet(
-                entries.map((entry) => [userId, entry.id] as [string, string]),
-              );
-              await db.wardrobeItems.bulkPut(
-                entries.filter((entry, index) => {
-                  const current = existing[index]?.row.version;
-                  return (
-                    typeof current !== "number" ||
-                    typeof entry.row.version !== "number" ||
-                    entry.row.version >= current
-                  );
-                }),
-              );
-            }
           }
           if (change.categories) {
             await db.wardrobeCategories.where("userId").equals(userId).delete();
@@ -350,15 +393,50 @@ export async function openUserCache(
             );
           }
           if (change.sync) {
-            const current = await db.wardrobeSync.get(userId);
-            await db.wardrobeSync.put({
+            await mergeSync(db.wardrobeSync, userId, change.sync);
+          }
+        },
+      );
+    },
+    async readOutfits(): Promise<OutfitSnapshot> {
+      assertOpen();
+      return db.transaction(
+        "r",
+        [db.controls, db.outfits, db.outfitSync],
+        async () => {
+          await ensureCurrent();
+          const [outfits, sync] = await Promise.all([
+            db.outfits.where("userId").equals(userId).toArray(),
+            db.outfitSync.get(userId),
+          ]);
+          return {
+            outfits: outfits.map((entry) => entry.row),
+            sync: sync ?? null,
+          };
+        },
+      );
+    },
+    async writeOutfits(change: {
+      outfits?: Record<string, unknown>[];
+      replace?: boolean;
+      sync?: Partial<Omit<WardrobeSyncState, "userId">>;
+    }) {
+      assertOpen();
+      await db.transaction(
+        "rw",
+        [db.controls, db.outfits, db.outfitSync],
+        async () => {
+          await ensureCurrent();
+          if (change.outfits) {
+            await mergeRows(
+              db.outfits,
               userId,
-              cursor: null,
-              reconciledAt: null,
-              syncedAt: null,
-              ...current,
-              ...change.sync,
-            });
+              change.outfits,
+              change.replace === true,
+            );
+          }
+          if (change.sync) {
+            await mergeSync(db.outfitSync, userId, change.sync);
           }
         },
       );
@@ -471,6 +549,8 @@ export async function openUserCache(
             db.wardrobeCategories,
             db.wardrobeSync,
             db.wardrobeImages,
+            db.outfits,
+            db.outfitSync,
           ],
           async () => {
             await ensureCurrent();
@@ -486,6 +566,8 @@ export async function openUserCache(
             await db.wardrobeCategories.where("userId").equals(userId).delete();
             await db.wardrobeSync.delete(userId);
             await db.wardrobeImages.where("userId").equals(userId).delete();
+            await db.outfits.where("userId").equals(userId).delete();
+            await db.outfitSync.delete(userId);
             await db.controls.put({
               userId,
               generation: generation + 1,

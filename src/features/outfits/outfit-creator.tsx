@@ -44,6 +44,7 @@ import { WardrobeImage } from "@/features/wardrobe/wardrobe-image";
 import type { WardrobeCache } from "@/features/wardrobe/wardrobe-sync";
 import { Mannequin } from "./mannequin";
 import { onMannequinChange } from "./mannequin-events";
+import type { OutfitSaveOutcome, OutfitSaveRequest } from "./use-saved-outfits";
 import { useOutfitExport } from "./use-outfit-export";
 import {
   calculateMannequin,
@@ -96,8 +97,6 @@ import {
 import {
   loadCreatorProfile,
   saveBuilderMode,
-  saveOutfit,
-  uploadOutfitThumbnail,
   type BuilderMode,
   type CreatorProfile,
   type SavedOutfit,
@@ -124,7 +123,7 @@ export function OutfitCreator({
   online,
   initial,
   onClose,
-  onSaved,
+  onSaveOutfit,
   onAdjustItem,
 }: {
   supabase: Supabase;
@@ -135,7 +134,10 @@ export function OutfitCreator({
   online: boolean;
   initial?: SavedOutfit;
   onClose: () => void;
-  onSaved?: () => void;
+  // Saves directly when possible and otherwise queues the save on the device;
+  // null when saving needs a connection.
+  onSaveOutfit:
+    ((request: OutfitSaveRequest) => Promise<OutfitSaveOutcome>) | null;
   // Saves an item's default placement; queued on the device when offline.
   onAdjustItem: (item: WardrobeItem, adjust: object) => Promise<unknown>;
 }) {
@@ -159,9 +161,11 @@ export function OutfitCreator({
   const [locked, setLocked] = useState<ReadonlySet<RowId>>(() => new Set());
   const [pending, setPending] = useState<PendingPick | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
-  const [notice, setNotice] = useState<
-    "saved" | "savedWithoutThumbnail" | null
-  >(null);
+  const [notice, setNotice] = useState<OutfitSaveOutcome["notice"] | null>(
+    null,
+  );
+  // Later saves in this session start from the version the last one created.
+  const baseVersion = useRef(initial?.version ?? null);
 
   const itemMap = useMemo(
     () => new Map(items.map((item) => [item.id, item])),
@@ -602,36 +606,30 @@ export function OutfitCreator({
               defaultAccessoryLimits,
             );
             if (issues.length) throw new InvalidOutfitError();
+            if (!onSaveOutfit) throw new Error("Saving needs a connection.");
             // A missing thumbnail must not block saving; the list then shows
             // the item photos instead.
-            let thumbnailVersionId: string | null = null;
+            let thumbnail: Blob | null = null;
             try {
-              const { thumbnail } = await exportComposition(["thumbnail"]);
+              thumbnail =
+                (await exportComposition(["thumbnail"])).thumbnail ?? null;
               if (!thumbnail) throw new OutfitExportError("export-failed");
-              const versionId = crypto.randomUUID();
-              await uploadOutfitThumbnail(
-                supabase,
-                userId,
-                outfitId,
-                versionId,
-                thumbnail,
-              );
-              thumbnailVersionId = versionId;
             } catch (error) {
               console.error("Outfit thumbnail failed", error);
             }
-            await saveOutfit(
-              supabase,
+            const outcome = await onSaveOutfit({
               outfitId,
               details,
               slots,
-              thumbnailVersionId,
-            );
+              thumbnail,
+              baseVersion: baseVersion.current,
+            });
+            if (outcome.version !== null) baseVersion.current = outcome.version;
             setSaveOpen(false);
-            setNotice(thumbnailVersionId ? "saved" : "savedWithoutThumbnail");
-            onSaved?.();
+            setNotice(outcome.notice);
           }}
           online={online}
+          queueable={Boolean(onSaveOutfit)}
           open={saveOpen}
           slots={slots}
         />
@@ -1821,6 +1819,7 @@ function SaveDialog({
   slots,
   itemMap,
   online,
+  queueable,
   onSave,
 }: {
   open: boolean;
@@ -1829,6 +1828,7 @@ function SaveDialog({
   slots: OutfitSlot[];
   itemMap: ReadonlyMap<string, WardrobeItem>;
   online: boolean;
+  queueable: boolean;
   onSave: (details: {
     name: string;
     occasions: Occasion[];
@@ -1848,6 +1848,7 @@ function SaveDialog({
           onCancel={() => onOpenChange(false)}
           onSave={onSave}
           online={online}
+          queueable={queueable}
           seasonLabel={(value) => wardrobe(`seasonValues.${value}`)}
         />
       )}
@@ -1859,6 +1860,7 @@ function SaveForm({
   initial,
   derived,
   online,
+  queueable,
   occasionLabel,
   seasonLabel,
   onCancel,
@@ -1867,6 +1869,7 @@ function SaveForm({
   initial?: SavedOutfit;
   derived: Season[];
   online: boolean;
+  queueable: boolean;
   occasionLabel: (value: Occasion) => string;
   seasonLabel: (value: Season) => string;
   onCancel: () => void;
@@ -1891,7 +1894,7 @@ function SaveForm({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!chosenSeasons.length || !online) return;
+    if (!chosenSeasons.length || (!online && !queueable)) return;
     setBusy(true);
     setError(null);
     try {
@@ -1979,7 +1982,7 @@ function SaveForm({
       </label>
       {!online && (
         <p className="text-muted-foreground text-sm" role="status">
-          {t("saveOffline")}
+          {t(queueable ? "saveOfflineQueued" : "saveOffline")}
         </p>
       )}
       {error && (
@@ -1992,7 +1995,7 @@ function SaveForm({
           {t("cancel")}
         </Button>
         <Button
-          disabled={busy || !online || !chosenSeasons.length}
+          disabled={busy || (!online && !queueable) || !chosenSeasons.length}
           type="submit"
         >
           {busy && <LoaderCircle aria-hidden className="animate-spin" />}
