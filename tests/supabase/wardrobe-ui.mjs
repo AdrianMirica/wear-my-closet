@@ -466,8 +466,96 @@ try {
   await wardrobe.getByText("Filters", { exact: true }).click();
   await wardrobe.getByLabel("Show archived items").check();
   await expect(grid.getByRole("listitem")).toHaveCount(1);
+
+  let failProcessing = true;
+  let processCalls = 0;
+  await page.route("**/api/items/process", async (route) => {
+    processCalls += 1;
+    if (failProcessing) {
+      await route.fulfill({ status: 503, json: { status: "unavailable" } });
+    } else {
+      await route.fallback();
+    }
+  });
+  await gallery.setInputFiles([
+    {
+      name: "red.png",
+      mimeType: "image/png",
+      buffer: syntheticPhoto([150, 40, 40]),
+    },
+    {
+      name: "green.png",
+      mimeType: "image/png",
+      buffer: syntheticPhoto([40, 120, 60], 310, 410),
+    },
+  ]);
+  await expect(wardrobe.getByText("Photo 1 of 2")).toBeVisible();
+  const processingAlert = wardrobe
+    .getByRole("alert")
+    .filter({ hasText: "The server couldn't remove the background." });
+  await expect(processingAlert).toBeVisible({ timeout: 20_000 });
+  await expect(
+    wardrobe.getByRole("button", { name: "Save item" }),
+  ).toBeDisabled();
+  const callsBeforeRetry = processCalls;
+  await wardrobe
+    .getByRole("button", { name: "Retry background removal" })
+    .click();
+  await expect.poll(() => processCalls).toBeGreaterThan(callsBeforeRetry);
+  await expect(processingAlert).toBeVisible({ timeout: 20_000 });
+  await wardrobe
+    .getByRole("button", { name: "Save without background removal" })
+    .click();
+  await expect(
+    wardrobe.getByRole("button", { name: "Saving without removal" }),
+  ).toBeDisabled();
+  await wardrobe.getByPlaceholder("Search types").fill("jeans");
+  await wardrobe.getByRole("button", { name: "Jeans", exact: true }).click();
+  await wardrobe.getByRole("button", { name: "Save item" }).click();
+
+  await expect(wardrobe.getByText("Photo 1 of 1")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(processingAlert).toBeVisible({ timeout: 20_000 });
+  failProcessing = false;
+  await wardrobe
+    .getByRole("button", { name: "Retry background removal" })
+    .click();
+  await expect(processingAlert).toHaveCount(0, { timeout: 20_000 });
+  await expect(
+    wardrobe.getByRole("button", { name: "Save item" }),
+  ).toBeEnabled();
+  await wardrobe.getByPlaceholder("Search types").fill("jeans");
+  await wardrobe.getByRole("button", { name: "Jeans", exact: true }).click();
+  await wardrobe.getByRole("button", { name: "Save item" }).click();
+  await expect
+    .poll(async () => (await itemRows()).length, {
+      timeout: 20_000,
+    })
+    .toBe(4);
+  await page.unroute("**/api/items/process");
+
+  rows = await itemRows();
+  const [uncut, retried] = rows.slice(2);
+  assert.equal(uncut.image_is_cutout, false);
+  assert.equal(uncut.image_original, null);
+  const uncutImage = await storedFile(uncut.image_cutout);
+  assert.ok(uncutImage, "uncut photo was uploaded");
+  assert.ok(
+    !webpChunks(uncutImage).includes("EXIF"),
+    "uncut photo has no EXIF",
+  );
+  assert.equal(
+    (await sharp(uncutImage).stats()).isOpaque,
+    true,
+    "uncut photo keeps its background",
+  );
+  assert.ok(await storedFile(uncut.image_thumb), "uncut thumbnail uploaded");
+  assert.equal(retried.image_is_cutout, true);
+  await assertTransparentCutout(await storedFile(retried.image_cutout));
+
   console.log(
-    "Wardrobe UI add, search, edit, archive and delete flows passed.",
+    "Wardrobe UI add, search, edit, archive, delete and processing fallback flows passed.",
   );
 } catch (error) {
   if (page && screenshot) {

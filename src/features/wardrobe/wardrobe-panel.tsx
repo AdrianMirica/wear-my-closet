@@ -409,7 +409,8 @@ function Wardrobe({
 
   async function retryBackgroundRemoval(key: string) {
     const entry = queueRef.current.find((candidate) => candidate.key === key);
-    if (!entry?.prepared || entry.imageIsCutout) return;
+    if (!entry?.prepared || entry.imageIsCutout || entry.status === "saving")
+      return;
     const controller = new AbortController();
     controllers.current.set(key, controller);
     patchEntry(key, {
@@ -1176,6 +1177,7 @@ function AddFlow({
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <Button
+                        disabled={active.status === "saving"}
                         onClick={onRetryBackgroundRemoval}
                         type="button"
                         variant="outline"
@@ -1185,7 +1187,7 @@ function AddFlow({
                       </Button>
                       <Button
                         aria-pressed={active.useUncut}
-                        disabled={active.useUncut}
+                        disabled={active.useUncut || active.status === "saving"}
                         onClick={onUseUncut}
                         type="button"
                         variant={active.useUncut ? "secondary" : "outline"}
