@@ -205,16 +205,46 @@ try {
   await expect(
     page.getByRole("heading", { name: "Your account" }),
   ).toBeVisible();
+  const mannequin = page.getByRole("img", { name: "Mannequin preview" });
+  const torso = page.getByTestId("mannequin-torso");
+  await expect(mannequin).toBeVisible();
+  const initialTorso = await torso.getAttribute("d");
+  const initialTone = await mannequin.locator("g").getAttribute("fill");
   await page.getByLabel("Name", { exact: true }).fill("Synthetic User");
   await page.getByLabel("City or location (optional)").fill("Test City");
   await page.getByLabel("Body type").selectOption("feminine");
+  const bodyTypeTorso = await torso.getAttribute("d");
+  assert.notEqual(bodyTypeTorso, initialTorso);
+  await page.getByLabel("Height in cm").fill("180");
+  const tallerTorso = await torso.getAttribute("d");
+  assert.notEqual(tallerTorso, bodyTypeTorso);
+  await page.getByLabel("Build").selectOption("full");
+  assert.notEqual(await torso.getAttribute("d"), tallerTorso);
   await page.getByLabel("Height in cm").fill("170");
   await page.getByLabel("Build").selectOption("medium");
   await page.getByLabel("Skin tone").selectOption("medium");
+  const configuredTorso = await torso.getAttribute("d");
+  const configuredTone = await mannequin.locator("g").getAttribute("fill");
+  assert.notEqual(configuredTorso, initialTorso);
+  assert.notEqual(configuredTone, initialTone);
+  if (process.env.MANNEQUIN_UI_SCREENSHOT) {
+    await mannequin.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: process.env.MANNEQUIN_UI_SCREENSHOT });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mannequin.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: process.env.MANNEQUIN_UI_SCREENSHOT.replace(".png", "-desktop.png"),
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
   await page.getByRole("button", { name: "Save profile" }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "Profile saved." }),
   ).toBeVisible();
+  await page.getByLabel("Build").selectOption("full");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Profile saved." }),
+  ).toHaveCount(0);
   await page.reload();
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue(
     "Synthetic User",
@@ -226,6 +256,11 @@ try {
   );
   await expect(page.getByLabel("Body type")).toHaveValue("feminine");
   await expect(page.getByLabel("Build")).toHaveValue("medium");
+  assert.equal(await torso.getAttribute("d"), configuredTorso);
+  assert.equal(
+    await mannequin.locator("g").getAttribute("fill"),
+    configuredTone,
+  );
   await page.getByRole("combobox", { name: "Language" }).selectOption("ro");
   await page.getByRole("button", { name: "Save profile" }).click();
   await expect(page.getByLabel("Nume", { exact: true })).toHaveValue(

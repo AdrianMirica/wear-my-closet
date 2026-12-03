@@ -196,6 +196,8 @@
     "english": "Engleză",
     "location": "Oraș sau locație (opțional)",
     "mannequin": "Manechin",
+    "mannequinPreview": "Previzualizarea manechinului",
+    "mannequinPreviewHint": "Silueta se actualizează pe măsură ce modifici setările. Valorile necompletate folosesc o formă aproximativă.",
     "bodyType": "Tip corp",
     "feminine": "Feminin",
     "masculine": "Masculin",

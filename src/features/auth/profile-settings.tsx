@@ -4,6 +4,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Mannequin } from "@/features/outfits/mannequin";
 import { usePathname, useRouter } from "@/i18n/navigation";
 import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
@@ -47,6 +48,10 @@ export function ProfileSettings({
   const router = useRouter();
   const pathname = usePathname();
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [mannequinDraft, setMannequinDraft] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
   const [error, setError] = useState(false);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -136,6 +141,7 @@ export function ProfileSettings({
         throw new Error("Profile could not be saved.");
       }
       setProfile(result.data);
+      setMannequinDraft(result.data.mannequin_config);
       setSaved(true);
       if (preferredLocale !== locale) {
         router.replace(pathname, { locale: preferredLocale });
@@ -173,12 +179,24 @@ export function ProfileSettings({
   }
   if (!profile) return <p role="status">{t("loading")}</p>;
 
+  const savedMannequin = profile.mannequin_config;
+  function changeMannequin(key: string, value: string | number | null) {
+    setMannequinDraft((draft) => ({
+      ...(draft ?? savedMannequin),
+      [key]: value,
+    }));
+  }
+
   return (
     <details className="border-border border-t pt-4" open>
       <summary className="focus-visible:outline-ring cursor-pointer rounded-sm text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2">
         {t("title")}
       </summary>
-      <form className="mt-4 grid gap-4" onSubmit={(event) => void save(event)}>
+      <form
+        className="mt-4 grid gap-4"
+        onChange={() => setSaved(false)}
+        onSubmit={(event) => void save(event)}
+      >
         <p className="text-muted-foreground text-sm leading-relaxed">
           {t("description")}
         </p>
@@ -226,60 +244,90 @@ export function ProfileSettings({
           <legend className="mb-3 text-base font-semibold">
             {t("mannequin")}
           </legend>
-          <label className="grid gap-2 text-sm font-medium">
-            {t("bodyType")}
-            <select
-              className={fieldClass}
-              defaultValue={stringValue(profile.mannequin_config.bodyType)}
-              name="bodyType"
-            >
-              <option value="">{t("notSet")}</option>
-              <option value="feminine">{t("feminine")}</option>
-              <option value="masculine">{t("masculine")}</option>
-            </select>
-          </label>
-          <label className="grid gap-2 text-sm font-medium">
-            {t("height")}
-            <input
-              className={fieldClass}
-              defaultValue={
-                typeof profile.mannequin_config.heightCm === "number"
-                  ? profile.mannequin_config.heightCm
-                  : ""
-              }
-              inputMode="numeric"
-              max="250"
-              min="80"
-              name="height"
-              type="number"
-            />
-          </label>
-          <label className="grid gap-2 text-sm font-medium">
-            {t("build")}
-            <select
-              className={fieldClass}
-              defaultValue={stringValue(profile.mannequin_config.build)}
-              name="build"
-            >
-              <option value="">{t("notSet")}</option>
-              <option value="slim">{t("slim")}</option>
-              <option value="medium">{t("medium")}</option>
-              <option value="full">{t("full")}</option>
-            </select>
-          </label>
-          <label className="grid gap-2 text-sm font-medium">
-            {t("skinTone")}
-            <select
-              className={fieldClass}
-              defaultValue={stringValue(profile.mannequin_config.skinTone)}
-              name="skinTone"
-            >
-              <option value="">{t("notSet")}</option>
-              <option value="light">{t("light")}</option>
-              <option value="medium">{t("mediumTone")}</option>
-              <option value="dark">{t("dark")}</option>
-            </select>
-          </label>
+          <div className="grid gap-4 min-[375px]:grid-cols-[minmax(0,1fr)_8.5rem] min-[375px]:items-start sm:grid-cols-[minmax(0,1fr)_10rem]">
+            <figure className="border-border bg-muted/40 order-first grid justify-items-center gap-2 rounded-lg border p-3 min-[375px]:order-last">
+              <Mannequin
+                label={t("mannequinPreview")}
+                settings={mannequinDraft ?? savedMannequin}
+              />
+              <figcaption className="text-muted-foreground text-center text-xs leading-relaxed">
+                {t("mannequinPreviewHint")}
+              </figcaption>
+            </figure>
+            <div className="grid gap-4">
+              <label className="grid gap-2 text-sm font-medium">
+                {t("bodyType")}
+                <select
+                  className={fieldClass}
+                  defaultValue={stringValue(profile.mannequin_config.bodyType)}
+                  name="bodyType"
+                  onChange={(event) =>
+                    changeMannequin("bodyType", event.currentTarget.value)
+                  }
+                >
+                  <option value="">{t("notSet")}</option>
+                  <option value="feminine">{t("feminine")}</option>
+                  <option value="masculine">{t("masculine")}</option>
+                </select>
+              </label>
+              <label className="grid gap-2 text-sm font-medium">
+                {t("height")}
+                <input
+                  className={fieldClass}
+                  defaultValue={
+                    typeof profile.mannequin_config.heightCm === "number"
+                      ? profile.mannequin_config.heightCm
+                      : ""
+                  }
+                  inputMode="numeric"
+                  max="250"
+                  min="80"
+                  name="height"
+                  onChange={(event) =>
+                    changeMannequin(
+                      "heightCm",
+                      event.currentTarget.value
+                        ? event.currentTarget.valueAsNumber
+                        : null,
+                    )
+                  }
+                  type="number"
+                />
+              </label>
+              <label className="grid gap-2 text-sm font-medium">
+                {t("build")}
+                <select
+                  className={fieldClass}
+                  defaultValue={stringValue(profile.mannequin_config.build)}
+                  name="build"
+                  onChange={(event) =>
+                    changeMannequin("build", event.currentTarget.value)
+                  }
+                >
+                  <option value="">{t("notSet")}</option>
+                  <option value="slim">{t("slim")}</option>
+                  <option value="medium">{t("medium")}</option>
+                  <option value="full">{t("full")}</option>
+                </select>
+              </label>
+              <label className="grid gap-2 text-sm font-medium">
+                {t("skinTone")}
+                <select
+                  className={fieldClass}
+                  defaultValue={stringValue(profile.mannequin_config.skinTone)}
+                  name="skinTone"
+                  onChange={(event) =>
+                    changeMannequin("skinTone", event.currentTarget.value)
+                  }
+                >
+                  <option value="">{t("notSet")}</option>
+                  <option value="light">{t("light")}</option>
+                  <option value="medium">{t("mediumTone")}</option>
+                  <option value="dark">{t("dark")}</option>
+                </select>
+              </label>
+            </div>
+          </div>
         </fieldset>
         <Button disabled={busy} type="submit">
           {t("save")}

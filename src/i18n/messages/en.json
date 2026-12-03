@@ -196,6 +196,8 @@
     "english": "English",
     "location": "City or location (optional)",
     "mannequin": "Mannequin",
+    "mannequinPreview": "Mannequin preview",
+    "mannequinPreviewHint": "The silhouette updates as you make changes. Unset values use an approximate shape.",
     "bodyType": "Body type",
     "feminine": "Feminine",
     "masculine": "Masculine",
