@@ -104,17 +104,34 @@ export function SavedOutfits({
             className="border-border bg-card grid gap-3 rounded-xl border p-4"
             key={outfit.id}
           >
-            <div className="grid grid-cols-4 gap-1.5">
-              {thumbs.map((item) => (
+            {outfit.thumbnail ? (
+              <div
+                className="bg-background flex justify-center rounded-md"
+                data-testid="outfit-thumbnail"
+              >
                 <WardrobeImage
-                  alt=""
-                  className="aspect-square rounded-md"
+                  alt={t("thumbnailAlt", {
+                    name: outfit.name ?? t("untitled"),
+                  })}
+                  className="aspect-[2/5] h-40"
                   errorLabel=""
-                  key={item.id}
-                  path={item.imageThumb}
+                  fit="contain"
+                  path={outfit.thumbnail}
                 />
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 gap-1.5">
+                {thumbs.map((item) => (
+                  <WardrobeImage
+                    alt=""
+                    className="aspect-square rounded-md"
+                    errorLabel=""
+                    key={item.id}
+                    path={item.imageThumb}
+                  />
+                ))}
+              </div>
+            )}
             <div className="flex items-start justify-between gap-3">
               <div className="grid min-w-0 gap-0.5">
                 <p className="truncate font-medium">

@@ -208,7 +208,7 @@ export async function findDuplicates(
   return parseRows(data);
 }
 
-function alreadyExists(error: unknown) {
+export function alreadyExists(error: unknown) {
   if (!error || typeof error !== "object") return false;
   const value = error as { status?: unknown; statusCode?: unknown };
   return value.status === 409 || value.statusCode === "409";

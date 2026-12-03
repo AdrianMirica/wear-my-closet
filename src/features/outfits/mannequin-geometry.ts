@@ -139,3 +139,75 @@ export function calculateMannequin(settings: MannequinSettings) {
     waistY,
   };
 }
+
+export type MannequinShapes = {
+  fill: string;
+  head: { cx: number; cy: number; r: number };
+  paths: { id: string; d: string }[];
+};
+
+// Shared by the SVG preview and the canvas export, so both draw the same
+// silhouette.
+export function mannequinShapes(
+  figure: ReturnType<typeof calculateMannequin>,
+): MannequinShapes {
+  const {
+    ankleY,
+    bottom,
+    centerX: x,
+    handY,
+    headRadius: head,
+    height,
+    hip,
+    hipY,
+    kneeY,
+    shoulder,
+    shoulderY,
+    skinColor,
+    top,
+    waist,
+    waistY,
+  } = figure;
+  const leg = (side: 1 | -1) =>
+    `M ${x + side * (hip - 4)} ${hipY}
+      Q ${x + side * (hip + 2)} ${hipY + height * 0.08} ${x + side * hip * 0.75} ${kneeY}
+      L ${x + side * hip * 0.6} ${ankleY}
+      Q ${x + side * hip * 0.8} ${bottom - 2} ${x + side * (hip + 3)} ${bottom}
+      L ${x + side * 6} ${bottom}
+      L ${x + side * 7} ${ankleY}
+      L ${x + side * 5} ${kneeY}
+      L ${x} ${hipY + height * 0.02}
+      Z`;
+  const arm = (side: 1 | -1) =>
+    `M ${x + side * (shoulder - 7)} ${shoulderY}
+      Q ${x + side * (shoulder + 10)} ${shoulderY + 2} ${x + side * (shoulder + 12)} ${waistY - 8}
+      L ${x + side * (hip + 14)} ${handY - 7}
+      Q ${x + side * (hip + 15)} ${handY + 9} ${x + side * (hip + 5)} ${handY + 9}
+      L ${x + side * (waist - 2)} ${waistY + 3}
+      L ${x + side * (shoulder - 15)} ${shoulderY + 12}
+      Z`;
+  return {
+    fill: skinColor,
+    head: { cx: x, cy: top + head + 2, r: head },
+    paths: [
+      { id: "left-leg", d: leg(-1) },
+      { id: "right-leg", d: leg(1) },
+      { id: "left-arm", d: arm(-1) },
+      { id: "right-arm", d: arm(1) },
+      {
+        id: "torso",
+        d: `M ${x - head * 0.45} ${top + head * 1.8}
+          L ${x - head * 0.5} ${shoulderY - 8}
+          Q ${x - shoulder + 2} ${shoulderY - 5} ${x - shoulder} ${shoulderY + 4}
+          Q ${x - shoulder + 5} ${waistY - 15} ${x - waist} ${waistY}
+          L ${x - hip} ${hipY}
+          Q ${x} ${hipY + height * 0.08} ${x + hip} ${hipY}
+          L ${x + waist} ${waistY}
+          Q ${x + shoulder - 5} ${waistY - 15} ${x + shoulder} ${shoulderY + 4}
+          Q ${x + shoulder - 2} ${shoulderY - 5} ${x + head * 0.5} ${shoulderY - 8}
+          L ${x + head * 0.45} ${top + head * 1.8}
+          Z`,
+      },
+    ],
+  };
+}

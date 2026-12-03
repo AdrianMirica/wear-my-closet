@@ -478,6 +478,16 @@
     "cancel": "Cancel",
     "saving": "Saving…",
     "saved": "The outfit was saved.",
+    "savedWithoutThumbnail": "The outfit was saved, but its thumbnail could not be created. The list shows the item photos instead.",
+    "exportPng": "Download PNG",
+    "exporting": "Creating image…",
+    "exportFileName": "outfit",
+    "exportErrors": {
+      "image-unavailable": "A piece's photo could not be loaded. Check your connection and try again.",
+      "browser-unsupported": "This browser can't create the outfit image. Try a recent version of Chrome, Safari or Firefox.",
+      "export-failed": "The outfit image could not be created. Try again."
+    },
+    "thumbnailAlt": "Thumbnail of {name}",
     "saveError": "The outfit was not saved. Check the pieces and try again.",
     "saveOffline": "You are offline. You can save the outfit once you are back online.",
     "invalidOutfit": "The outfit contains incompatible or unavailable pieces.",

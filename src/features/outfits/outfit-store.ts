@@ -1,6 +1,10 @@
 import type { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import type { Occasion, Season, Zone } from "@/features/wardrobe/attributes";
 import { occasions, seasons } from "@/features/wardrobe/attributes";
+import {
+  alreadyExists,
+  wardrobeBucket,
+} from "@/features/wardrobe/wardrobe-store";
 import type { OutfitSlot } from "./outfit-builder";
 import type { MannequinSettings } from "./mannequin-geometry";
 
@@ -24,6 +28,7 @@ export type SavedOutfit = {
   seasons: Season[];
   isFavorite: boolean;
   updatedAt: string;
+  thumbnail: string | null;
   slots: SavedSlot[];
 };
 
@@ -144,6 +149,7 @@ export function parseOutfit(row: unknown): SavedOutfit | null {
     seasons: seasons.filter((value) => savedSeasons.includes(value)),
     isFavorite: row.is_favorite === true,
     updatedAt: typeof row.updated_at === "string" ? row.updated_at : "",
+    thumbnail: typeof row.thumbnail === "string" ? row.thumbnail : null,
     slots,
   };
 }
@@ -152,7 +158,7 @@ export async function loadOutfits(supabase: Supabase): Promise<SavedOutfit[]> {
   const { data, error } = await supabase
     .from("outfit")
     .select(
-      "id, name, occasions, seasons, is_favorite, updated_at, outfit_item(item_id, zone, layer_index, position, transform, deleted_at)",
+      "id, name, occasions, seasons, is_favorite, updated_at, thumbnail, outfit_item(item_id, zone, layer_index, position, transform, deleted_at)",
     )
     .is("deleted_at", null)
     .order("updated_at", { ascending: false });
@@ -183,4 +189,22 @@ export async function saveOutfit(
     })),
   });
   if (error) throw error;
+}
+
+// A new version id is used for every save, so the upload can be retried
+// without overwriting a thumbnail another saved version still points to.
+export async function uploadOutfitThumbnail(
+  supabase: Supabase,
+  userId: string,
+  outfitId: string,
+  versionId: string,
+  thumbnail: Blob,
+) {
+  const { error } = await supabase.storage
+    .from(wardrobeBucket)
+    .upload(`${userId}/${outfitId}/${versionId}/thumb.webp`, thumbnail, {
+      contentType: "image/webp",
+      upsert: false,
+    });
+  if (error && !alreadyExists(error)) throw error;
 }

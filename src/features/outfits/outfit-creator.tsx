@@ -4,6 +4,7 @@ import useEmblaCarousel from "embla-carousel-react";
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Heart,
   Layers,
   LoaderCircle,
@@ -34,7 +35,15 @@ import type { WardrobeItem } from "@/features/wardrobe/item-draft";
 import { WardrobeImage } from "@/features/wardrobe/wardrobe-image";
 import type { WardrobeCache } from "@/features/wardrobe/wardrobe-sync";
 import { Mannequin } from "./mannequin";
+import { useOutfitExport } from "./use-outfit-export";
 import { calculateMannequin, mannequinViewBox } from "./mannequin-geometry";
+import { layoutOutfitPieces } from "./outfit-composition";
+import {
+  OutfitExportError,
+  type OutfitExportErrorCode,
+  type OutfitExportFormat,
+  type OutfitExportResult,
+} from "./outfit-export-render";
 import {
   accessoryZones,
   defaultAccessoryLimits,
@@ -67,6 +76,7 @@ import {
   loadCreatorProfile,
   saveBuilderMode,
   saveOutfit,
+  uploadOutfitThumbnail,
   type BuilderMode,
   type CreatorProfile,
   type SavedOutfit,
@@ -125,7 +135,9 @@ export function OutfitCreator({
   const [locked, setLocked] = useState<ReadonlySet<RowId>>(() => new Set());
   const [pending, setPending] = useState<PendingPick | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
-  const [notice, setNotice] = useState<"saved" | null>(null);
+  const [notice, setNotice] = useState<
+    "saved" | "savedWithoutThumbnail" | null
+  >(null);
 
   const itemMap = useMemo(
     () => new Map(items.map((item) => [item.id, item])),
@@ -143,6 +155,8 @@ export function OutfitCreator({
       outfitCategories.get(itemMap.get(itemId)?.categoryId ?? ""),
     [itemMap, outfitCategories],
   );
+  const mannequinSettings = useMemo(() => profile?.mannequin ?? {}, [profile]);
+  const exportComposition = useOutfitExport(mannequinSettings, slots, itemMap);
 
   useEffect(() => {
     if (!online) return;
@@ -317,10 +331,12 @@ export function OutfitCreator({
 
         <div className="grid gap-8 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:items-start">
           <OutfitPreview
+            exportComposition={exportComposition}
+            fileName={initial?.name ?? t("exportFileName")}
             itemMap={itemMap}
             itemName={itemName}
             missing={missing}
-            profile={profile}
+            settings={mannequinSettings}
             slots={slots}
           />
 
@@ -462,9 +478,9 @@ export function OutfitCreator({
                 slots={slots}
               />
             )}
-            {notice === "saved" && (
+            {notice && (
               <p className="text-sm font-medium" role="status">
-                {t("saved")}
+                {t(notice)}
               </p>
             )}
           </div>
@@ -481,9 +497,33 @@ export function OutfitCreator({
               defaultAccessoryLimits,
             );
             if (issues.length) throw new InvalidOutfitError();
-            await saveOutfit(supabase, outfitId, details, slots);
+            // A missing thumbnail must not block saving; the list then shows
+            // the item photos instead.
+            let thumbnailVersionId: string | null = null;
+            try {
+              const { thumbnail } = await exportComposition(["thumbnail"]);
+              if (!thumbnail) throw new OutfitExportError("export-failed");
+              const versionId = crypto.randomUUID();
+              await uploadOutfitThumbnail(
+                supabase,
+                userId,
+                outfitId,
+                versionId,
+                thumbnail,
+              );
+              thumbnailVersionId = versionId;
+            } catch (error) {
+              console.error("Outfit thumbnail failed", error);
+            }
+            await saveOutfit(
+              supabase,
+              outfitId,
+              details,
+              slots,
+              thumbnailVersionId,
+            );
             setSaveOpen(false);
-            setNotice("saved");
+            setNotice(thumbnailVersionId ? "saved" : "savedWithoutThumbnail");
             onSaved?.();
           }}
           online={online}
@@ -773,25 +813,57 @@ const roleKeys: Partial<Record<string, RowId>> = {
 function OutfitPreview({
   slots,
   missing,
-  profile,
+  settings,
   itemMap,
   itemName,
+  exportComposition,
+  fileName,
 }: {
   slots: OutfitSlot[];
   missing: SavedSlot[];
-  profile: CreatorProfile | null;
+  settings: CreatorProfile["mannequin"];
   itemMap: ReadonlyMap<string, WardrobeItem>;
   itemName: (item: WardrobeItem) => string;
+  exportComposition: (
+    formats: OutfitExportFormat[],
+  ) => Promise<OutfitExportResult>;
+  fileName: string;
 }) {
   const t = useTranslations("Outfits");
   const colorNames = useTranslations("WardrobeColors");
   const [showLayers, setShowLayers] = useState(false);
-  const settings = useMemo(() => profile?.mannequin ?? {}, [profile]);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<OutfitExportErrorCode | null>(
+    null,
+  );
   const anchors = useMemo(
     () => calculateMannequin(settings).anchors,
     [settings],
   );
   const ordered = orderOutfitLayers(slots);
+  const placed = layoutOutfitPieces(slots, anchors);
+
+  const downloadPng = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const { png } = await exportComposition(["png"]);
+      if (!png) throw new OutfitExportError("export-failed");
+      const url = URL.createObjectURL(png);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${fileName.replace(/[\\/:*?"<>|]+/g, "-").trim() || "outfit"}.png`;
+      link.click();
+      // Safari reads the file after the click handler returns.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      setExportError(
+        error instanceof OutfitExportError ? error.code : "export-failed",
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
   const palette = useMemo(() => {
     const weights = new Map<string, number>();
     for (const slot of slots) {
@@ -811,11 +883,6 @@ function OutfitPreview({
       });
   }, [itemMap, slots]);
 
-  const zoneCounts = new Map<string, number>();
-  for (const slot of ordered) {
-    zoneCounts.set(slot.zone, (zoneCounts.get(slot.zone) ?? 0) + 1);
-  }
-  const zoneSeen = new Map<string, number>();
   const covered = (slot: OutfitSlot) =>
     (slot.zone === "upper" &&
       slots.some(
@@ -845,17 +912,9 @@ function OutfitPreview({
           settings={settings}
         />
         <AnimatePresence>
-          {ordered.map((slot) => {
+          {placed.map(({ slot, box }) => {
             const item = itemMap.get(slot.itemId);
             if (!item) return null;
-            const box = anchors[slot.zone];
-            const count = zoneCounts.get(slot.zone) ?? 1;
-            const order = zoneSeen.get(slot.zone) ?? 0;
-            zoneSeen.set(slot.zone, order + 1);
-            const accessory = slot.layerIndex === 0 && slot.zone !== "lower";
-            const width =
-              accessory && count > 1 ? box.width / count : box.width;
-            const x = accessory && count > 1 ? box.x + width * order : box.x;
             return (
               <motion.div
                 animate={{ opacity: 1, scale: 1 }}
@@ -865,9 +924,9 @@ function OutfitPreview({
                 initial={{ opacity: 0, scale: 0.96 }}
                 key={slot.itemId}
                 style={{
-                  left: `${(x / mannequinViewBox.width) * 100}%`,
+                  left: `${(box.x / mannequinViewBox.width) * 100}%`,
                   top: `${(box.y / mannequinViewBox.height) * 100}%`,
-                  width: `${(width / mannequinViewBox.width) * 100}%`,
+                  width: `${(box.width / mannequinViewBox.width) * 100}%`,
                   height: `${(box.height / mannequinViewBox.height) * 100}%`,
                 }}
                 transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
@@ -906,6 +965,27 @@ function OutfitPreview({
           </ul>
         ) : (
           <p className="text-muted-foreground text-sm">{t("paletteEmpty")}</p>
+        )}
+      </div>
+
+      <div className="grid justify-items-start gap-2">
+        <Button
+          disabled={!slots.length || exporting}
+          onClick={downloadPng}
+          type="button"
+          variant="outline"
+        >
+          {exporting ? (
+            <LoaderCircle aria-hidden className="animate-spin" />
+          ) : (
+            <Download aria-hidden />
+          )}
+          {exporting ? t("exporting") : t("exportPng")}
+        </Button>
+        {exportError && (
+          <p className="text-destructive text-sm" role="alert">
+            {t(`exportErrors.${exportError}`)}
+          </p>
         )}
       </div>
 

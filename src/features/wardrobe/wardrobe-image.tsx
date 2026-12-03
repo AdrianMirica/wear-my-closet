@@ -3,6 +3,7 @@
 import { ImageOff } from "lucide-react";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -18,6 +19,7 @@ type Supabase = ReturnType<typeof createSupabaseBrowserClient>;
 
 type ImageCache = {
   retryKey: number;
+  blob(path: string): Promise<Blob>;
   load(path: string): Promise<string>;
 };
 
@@ -51,41 +53,66 @@ export function WardrobeImageProvider({
   retryKey?: number;
   children: ReactNode;
 }) {
+  const blobs = useRef(new Map<string, Promise<Blob>>());
   const urls = useRef(new Map<string, Promise<string>>());
-  const cache = useMemo<ImageCache>(
-    () => ({
+  const cache = useMemo<ImageCache>(() => {
+    const blob = (path: string) => {
+      let pending = blobs.current.get(path);
+      if (!pending) {
+        pending = (async () => {
+          const stored = await readStored(store, path);
+          if (stored) return stored;
+          const downloaded = await downloadImage(supabase, path);
+          void store?.writeImage(path, downloaded).catch(() => undefined);
+          return downloaded;
+        })();
+        pending.catch(() => blobs.current.delete(path));
+        blobs.current.set(path, pending);
+      }
+      return pending;
+    };
+    return {
       retryKey,
+      blob,
       load(path) {
         let pending = urls.current.get(path);
         if (!pending) {
-          pending = (async () => {
-            const stored = await readStored(store, path);
-            if (stored) return URL.createObjectURL(stored);
-            const blob = await downloadImage(supabase, path);
-            void store?.writeImage(path, blob).catch(() => undefined);
-            return URL.createObjectURL(blob);
-          })();
+          pending = blob(path).then((loaded) => URL.createObjectURL(loaded));
           pending.catch(() => urls.current.delete(path));
           urls.current.set(path, pending);
         }
         return pending;
       },
-    }),
-    [retryKey, store, supabase],
-  );
+    };
+  }, [retryKey, store, supabase]);
   useEffect(() => {
     const entries = urls.current;
+    const loaded = blobs.current;
     return () => {
       for (const pending of entries.values()) {
         void pending.then(URL.revokeObjectURL, () => undefined);
       }
       entries.clear();
+      loaded.clear();
     };
   }, []);
   return (
     <ImageCacheContext.Provider value={cache}>
       {children}
     </ImageCacheContext.Provider>
+  );
+}
+
+// Blobs come from the authenticated download or the device cache, so canvas
+// exports are never tainted by cross-origin images.
+export function useWardrobeImageBlob() {
+  const cache = useContext(ImageCacheContext);
+  return useCallback(
+    (path: string) =>
+      cache
+        ? cache.blob(path)
+        : Promise.reject(new Error("Wardrobe images are unavailable.")),
+    [cache],
   );
 }
 

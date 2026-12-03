@@ -363,6 +363,54 @@ try {
     });
   }
 
+  // The PNG export is composed in the browser from the private cutouts, in a
+  // worker where OffscreenCanvas is available and on the main thread otherwise.
+  async function downloadPng() {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      creator.getByRole("button", { name: "Download PNG" }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), "outfit.png");
+    const png = sharp(await download.path());
+    const pngInfo = await png.metadata();
+    assert.equal(pngInfo.format, "png");
+    assert.deepEqual([pngInfo.width, pngInfo.height], [480, 1200]);
+    const { data: pixels, info: raw } = await png
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    assert.deepEqual([...pixels.subarray(0, 3)], [0xfb, 0xf7, 0xee]);
+    let dressPixels = 0;
+    for (let index = 0; index < pixels.length; index += raw.channels) {
+      if (
+        Math.abs(pixels[index] - 207) < 12 &&
+        Math.abs(pixels[index + 1] - 52) < 12 &&
+        Math.abs(pixels[index + 2] - 56) < 12
+      ) {
+        dressPixels++;
+      }
+    }
+    assert.ok(
+      dressPixels > raw.width * raw.height * 0.01,
+      "The dress cutout is missing from the exported PNG.",
+    );
+  }
+  let exportWorkers = 0;
+  page.on("worker", (worker) => {
+    if (worker.url().includes("outfit-export")) exportWorkers++;
+  });
+  await downloadPng();
+  assert.equal(exportWorkers, 1, "The PNG export did not use a worker.");
+  const originalWorker = await page.evaluateHandle(() => window.Worker);
+  await page.evaluate(() => {
+    window.Worker = undefined;
+  });
+  await downloadPng();
+  assert.equal(exportWorkers, 1);
+  await page.evaluate((worker) => {
+    window.Worker = worker;
+  }, originalWorker);
+
   // Save.
   await accessories.getByRole("button", { name: "Save outfit" }).click();
   const dialog = page.getByRole("dialog", { name: "Save outfit" });
@@ -371,12 +419,25 @@ try {
   await expect(creator.getByText("The outfit was saved.")).toBeVisible();
   const { data: outfits, error: outfitsError } = await user
     .from("outfit")
-    .select("id, name, seasons")
+    .select("id, name, seasons, thumbnail")
     .eq("owner_id", userId);
   if (outfitsError) throw outfitsError;
   assert.equal(outfits.length, 1);
   assert.equal(outfits[0].name, "Red evening");
   assert.deepEqual([...outfits[0].seasons].sort(), ["autumn", "winter"]);
+  assert.match(
+    outfits[0].thumbnail ?? "",
+    new RegExp(`^${userId}/${outfits[0].id}/[0-9a-f-]{36}/thumb\\.webp$`),
+  );
+  const thumbnail = await user.storage
+    .from(bucket)
+    .download(outfits[0].thumbnail);
+  if (thumbnail.error) throw thumbnail.error;
+  const thumbnailInfo = await sharp(
+    Buffer.from(await thumbnail.data.arrayBuffer()),
+  ).metadata();
+  assert.equal(thumbnailInfo.format, "webp");
+  assert.deepEqual([thumbnailInfo.width, thumbnailInfo.height], [160, 400]);
   const stored = await savedSlots(outfits[0].id);
   assert.deepEqual(
     stored.map((slot) => slot.item_id).sort(),
@@ -405,6 +466,9 @@ try {
   await wardrobeSection.getByRole("button", { name: "Saved outfits" }).click();
   const saved = page.getByTestId("saved-outfits");
   await expect(saved.getByText("Red evening")).toBeVisible({ timeout: 20_000 });
+  await expect(
+    saved.getByRole("img", { name: "Thumbnail of Red evening" }),
+  ).toBeVisible();
   await saved.getByRole("button", { name: "Open" }).click();
   await expect(
     creator.getByRole("heading", { name: "Edit outfit" }),
@@ -427,7 +491,7 @@ try {
   }
 
   console.log(
-    "Outfit UI guided, free, conflict, hosiery, accessory, save and reopen flows passed.",
+    "Outfit UI guided, free, conflict, hosiery, accessory, PNG export, thumbnail, save and reopen flows passed.",
   );
 } catch (error) {
   if (page && screenshot) {
@@ -450,6 +514,10 @@ try {
     const paths = (data ?? []).flatMap((row) =>
       [row.image_thumb, row.image_cutout].filter(Boolean),
     );
+    const { data: savedOutfits } = await user
+      .from("outfit")
+      .select("thumbnail");
+    paths.push(...(savedOutfits ?? []).flatMap((row) => row.thumbnail ?? []));
     if (paths.length) await user.storage.from(bucket).remove(paths);
   }
   if (userId) {

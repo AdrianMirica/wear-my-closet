@@ -478,6 +478,16 @@
     "cancel": "Anulează",
     "saving": "Se salvează…",
     "saved": "Ținuta a fost salvată.",
+    "savedWithoutThumbnail": "Ținuta a fost salvată, dar miniatura nu a putut fi generată. În listă apar pozele pieselor.",
+    "exportPng": "Descarcă PNG",
+    "exporting": "Se generează imaginea…",
+    "exportFileName": "tinuta",
+    "exportErrors": {
+      "image-unavailable": "Poza unei piese nu a putut fi încărcată. Verifică conexiunea și încearcă din nou.",
+      "browser-unsupported": "Browserul acesta nu poate genera imaginea ținutei. Încearcă o versiune recentă de Chrome, Safari sau Firefox.",
+      "export-failed": "Imaginea ținutei nu a putut fi generată. Încearcă din nou."
+    },
+    "thumbnailAlt": "Miniatura ținutei {name}",
     "saveError": "Ținuta nu a fost salvată. Verifică piesele și încearcă din nou.",
     "saveOffline": "Ești offline. Poți salva ținuta când revii online.",
     "invalidOutfit": "Ținuta conține piese incompatibile sau indisponibile.",
