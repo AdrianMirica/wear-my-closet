@@ -45,6 +45,10 @@ import {
   prepareImage,
   retryableImageErrors,
 } from "./image-preparation";
+import {
+  BackgroundProcessingError,
+  processImageOnServer,
+} from "./image-processing-client";
 import { acceptedImageTypes } from "./image-preparation-contract";
 import type {
   ImagePreparationErrorCode,
@@ -99,13 +103,18 @@ type Row = Record<string, unknown>;
 type QueueEntry = {
   key: string;
   file: File;
-  status: "pending" | "preparing" | "ready" | "saving" | "failed";
+  status:
+    "pending" | "preparing" | "processing" | "ready" | "saving" | "failed";
   errorCode?: ImagePreparationErrorCode;
+  processingError?:
+    "rate-limited" | "output-too-large" | "no-subject" | "unavailable";
   saveFailed?: boolean;
   prepared?: PreparedImage;
   previewUrl?: string;
   draft: ItemDraft;
   keepOriginal: boolean;
+  useUncut: boolean;
+  imageIsCutout: boolean;
   duplicate: boolean;
   itemId: string;
   versionId: string;
@@ -398,6 +407,60 @@ function Wardrobe({
     };
   }, [refresh]);
 
+  async function retryBackgroundRemoval(key: string) {
+    const entry = queueRef.current.find((candidate) => candidate.key === key);
+    if (!entry?.prepared || entry.imageIsCutout) return;
+    const controller = new AbortController();
+    controllers.current.set(key, controller);
+    patchEntry(key, {
+      status: "processing",
+      processingError: undefined,
+      useUncut: false,
+    });
+    try {
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError || !sessionData.session?.access_token) {
+        throw new BackgroundProcessingError("unavailable");
+      }
+      const processed = await processImageOnServer(
+        entry.prepared.image,
+        sessionData.session.access_token,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const previewUrl = URL.createObjectURL(processed.display.image);
+      if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      patchEntry(key, {
+        status: "ready",
+        prepared: {
+          ...entry.prepared,
+          display: processed.display,
+          thumbnail: processed.thumbnail,
+          colors: processed.colors,
+        },
+        previewUrl,
+        imageIsCutout: true,
+        processingError: undefined,
+        useUncut: false,
+        versionId: crypto.randomUUID(),
+      });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      patchEntry(key, {
+        status: "ready",
+        processingError:
+          error instanceof BackgroundProcessingError
+            ? error.code
+            : "unavailable",
+        imageIsCutout: false,
+        useUncut: false,
+      });
+    } finally {
+      controllers.current.delete(key);
+    }
+  }
+
   function updateQueue(change: (entries: QueueEntry[]) => QueueEntry[]) {
     queueRef.current = change(queueRef.current);
     if (mounted.current) setQueue(queueRef.current);
@@ -432,11 +495,53 @@ function Wardrobe({
           if (controller.signal.aborted) continue;
           const previewUrl = URL.createObjectURL(prepared.display.image);
           patchEntry(next.key, {
-            status: "ready",
+            status: "processing",
             prepared,
             previewUrl,
             draft: emptyDraft(prepared.colors ?? []),
           });
+          try {
+            const { data: sessionData, error: sessionError } =
+              await supabase.auth.getSession();
+            if (sessionError || !sessionData.session?.access_token) {
+              throw new BackgroundProcessingError("unavailable");
+            }
+            const processed = await processImageOnServer(
+              prepared.image,
+              sessionData.session.access_token,
+              controller.signal,
+            );
+            if (controller.signal.aborted) continue;
+            URL.revokeObjectURL(previewUrl);
+            const processedPreviewUrl = URL.createObjectURL(
+              processed.display.image,
+            );
+            patchEntry(next.key, {
+              status: "ready",
+              prepared: {
+                ...prepared,
+                display: processed.display,
+                thumbnail: processed.thumbnail,
+                colors: processed.colors,
+              },
+              previewUrl: processedPreviewUrl,
+              draft: emptyDraft(processed.colors ?? []),
+              imageIsCutout: true,
+              processingError: undefined,
+              useUncut: false,
+            });
+          } catch (error) {
+            if (controller.signal.aborted) continue;
+            patchEntry(next.key, {
+              status: "ready",
+              processingError:
+                error instanceof BackgroundProcessingError
+                  ? error.code
+                  : "unavailable",
+              imageIsCutout: false,
+              useUncut: false,
+            });
+          }
           findDuplicates(supabase, prepared.sha256).then(
             (found) => {
               if (found.length) patchEntry(next.key, { duplicate: true });
@@ -471,6 +576,8 @@ function Wardrobe({
       status: "pending",
       draft: emptyDraft(),
       keepOriginal: false,
+      useUncut: false,
+      imageIsCutout: false,
       duplicate: false,
       itemId: crypto.randomUUID(),
       versionId: crypto.randomUUID(),
@@ -494,7 +601,9 @@ function Wardrobe({
   }
 
   async function saveEntry(entry: QueueEntry) {
-    if (!entry.prepared) return;
+    if (!entry.prepared || (!entry.imageIsCutout && !entry.useUncut)) {
+      return;
+    }
     patchEntry(entry.key, { status: "saving", saveFailed: false });
     try {
       const { item: saved, row } = await createItem(supabase, {
@@ -502,6 +611,7 @@ function Wardrobe({
         itemId: entry.itemId,
         versionId: entry.versionId,
         hash: entry.prepared.sha256,
+        imageIsCutout: entry.imageIsCutout,
         thumbnail: entry.prepared.thumbnail.image,
         display: entry.prepared.display.image,
         original: entry.keepOriginal ? entry.prepared.image : null,
@@ -646,6 +756,7 @@ function Wardrobe({
         categories={categories}
         categoryMap={categoryMap}
         onCancel={() => removeEntry(active.key)}
+        onRetryBackgroundRemoval={() => void retryBackgroundRemoval(active.key)}
         onRetry={() => {
           patchEntry(active.key, { status: "pending", errorCode: undefined });
           void runQueue();
@@ -654,6 +765,7 @@ function Wardrobe({
         onCreateCustomCategory={addCustomCategory}
         onSave={() => void saveEntry(active)}
         onSelect={setActiveKey}
+        onUseUncut={() => patchEntry(active.key, { useUncut: true })}
         queue={queue}
         recentIds={recentIds}
       />
@@ -869,11 +981,17 @@ function SyncStatus({
 
 function QueueStatus({ entry }: { entry: QueueEntry }) {
   const t = useTranslations("Wardrobe");
-  if (entry.status === "pending" || entry.status === "preparing") {
+  if (
+    entry.status === "pending" ||
+    entry.status === "preparing" ||
+    entry.status === "processing"
+  ) {
     return (
       <span className="flex items-center gap-1.5">
         <LoaderCircle aria-hidden className="size-3.5 animate-spin" />
-        {t("queuePreparing")}
+        {t(
+          entry.status === "processing" ? "queueProcessing" : "queuePreparing",
+        )}
       </span>
     );
   }
@@ -898,6 +1016,8 @@ function AddFlow({
   onSave,
   onCancel,
   onRetry,
+  onRetryBackgroundRemoval,
+  onUseUncut,
   onCreateCustomCategory,
 }: {
   queue: QueueEntry[];
@@ -910,6 +1030,8 @@ function AddFlow({
   onSave: () => void;
   onCancel: () => void;
   onRetry: () => void;
+  onRetryBackgroundRemoval: () => void;
+  onUseUncut: () => void;
   onCreateCustomCategory: (base: Category, name: string) => Promise<Category>;
 }) {
   const t = useTranslations("Wardrobe");
@@ -988,9 +1110,32 @@ function AddFlow({
               {t("discard")}
             </Button>
           </div>
+        ) : active.status === "processing" ? (
+          <div className="grid justify-items-start gap-3">
+            {active.previewUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- local blob preview
+              <img
+                alt=""
+                className="bg-muted aspect-[3/4] w-full max-w-xs rounded-lg object-cover"
+                src={active.previewUrl}
+              />
+            )}
+            <p
+              className="text-muted-foreground flex items-center gap-2 text-sm"
+              role="status"
+            >
+              <LoaderCircle aria-hidden className="size-4 animate-spin" />
+              {t("queueProcessing")}
+            </p>
+            <Button onClick={onCancel} type="button" variant="outline">
+              <X aria-hidden />
+              {t("discard")}
+            </Button>
+          </div>
         ) : (
           <ItemForm
             busy={active.status === "saving"}
+            canSubmit={active.imageIsCutout || active.useUncut}
             categories={categories}
             categoryMap={categoryMap}
             colorsDetected={Boolean(active.prepared?.colors)}
@@ -1011,15 +1156,48 @@ function AddFlow({
             }
             key={active.key}
             notices={
-              active.duplicate ? (
-                <p className="bg-muted flex gap-2 rounded-lg px-3 py-2.5 text-sm">
-                  <TriangleAlert
-                    aria-hidden
-                    className="mt-0.5 size-4 shrink-0"
-                  />
-                  {t("duplicateWarning")}
-                </p>
-              ) : undefined
+              <>
+                {active.duplicate && (
+                  <p className="bg-muted flex gap-2 rounded-lg px-3 py-2.5 text-sm">
+                    <TriangleAlert
+                      aria-hidden
+                      className="mt-0.5 size-4 shrink-0"
+                    />
+                    {t("duplicateWarning")}
+                  </p>
+                )}
+                {active.processingError && (
+                  <div
+                    className="border-destructive/40 grid gap-3 rounded-lg border px-4 py-3 text-sm"
+                    role="alert"
+                  >
+                    <p>
+                      {t(`backgroundRemovalErrors.${active.processingError}`)}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        onClick={onRetryBackgroundRemoval}
+                        type="button"
+                        variant="outline"
+                      >
+                        <RefreshCw aria-hidden />
+                        {t("retryBackgroundRemoval")}
+                      </Button>
+                      <Button
+                        aria-pressed={active.useUncut}
+                        disabled={active.useUncut}
+                        onClick={onUseUncut}
+                        type="button"
+                        variant={active.useUncut ? "secondary" : "outline"}
+                      >
+                        {active.useUncut
+                          ? t("uncutAccepted")
+                          : t("saveWithoutBackgroundRemoval")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </>
             }
             onCancel={onCancel}
             onChange={(draft) => onChange({ draft })}

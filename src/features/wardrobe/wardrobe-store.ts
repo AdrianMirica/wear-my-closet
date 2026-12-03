@@ -206,6 +206,7 @@ export type NewItem = {
   itemId: string;
   versionId: string;
   hash: string;
+  imageIsCutout: boolean;
   thumbnail: Blob;
   display: Blob;
   original: Blob | null;
@@ -241,7 +242,7 @@ export async function createItem(
       id: item.itemId,
       owner_id: item.userId,
       image_version_id: item.versionId,
-      image_is_cutout: false,
+      image_is_cutout: item.imageIsCutout,
       has_original: Boolean(item.original),
       image_hash: item.hash,
     })

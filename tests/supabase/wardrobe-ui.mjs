@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deflateSync } from "node:zlib";
 import { chromium, expect } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
+import sharp from "sharp";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
@@ -102,11 +103,27 @@ async function storedFile(objectPath) {
   return Buffer.from(await data.arrayBuffer());
 }
 
+async function assertTransparentCutout(bytes) {
+  const { data, info } = await sharp(bytes)
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  assert.ok(info.width <= 1200 && info.height <= 1200);
+  let hasTransparentPixel = false;
+  for (let offset = 3; offset < data.length; offset += info.channels) {
+    if (data[offset] < 255) {
+      hasTransparentPixel = true;
+      break;
+    }
+  }
+  assert.ok(hasTransparentPixel, "cutout contains transparent pixels");
+}
+
 async function itemRows() {
   const { data, error } = await user
     .from("item")
     .select(
-      "id, brand, seasons, materials, archived_at, deleted_at, image_thumb, image_cutout, image_original, image_is_cutout",
+      "id, brand, colors, seasons, materials, archived_at, deleted_at, image_thumb, image_cutout, image_original, image_is_cutout",
     )
     .eq("owner_id", userId)
     .order("created_at");
@@ -269,11 +286,18 @@ try {
 
   let rows = await itemRows();
   assert.equal(rows.length, 2);
+  assert.ok(Array.isArray(rows[0].colors) && rows[0].colors.length > 0);
   assert.deepEqual(rows[0].materials, ["wool"]);
   assert.deepEqual(rows[0].seasons, ["autumn", "winter"]);
-  assert.equal(rows[0].image_is_cutout, false);
+  assert.equal(rows[0].image_is_cutout, true);
   assert.ok(rows[0].image_original);
   assert.equal(rows[1].image_original, null);
+  assert.equal(rows[1].image_is_cutout, true);
+  for (const [index, row] of rows.entries()) {
+    const cutout = await storedFile(row.image_cutout);
+    assert.ok(cutout, `cutout ${index + 1} was uploaded`);
+    await assertTransparentCutout(cutout);
+  }
   for (const objectPath of [
     rows[0].image_thumb,
     rows[0].image_cutout,
@@ -348,9 +372,6 @@ try {
   await grid.getByRole("button", { name: /^Sweater/ }).click();
   await expect(
     wardrobe.getByRole("heading", { name: "Sweater" }),
-  ).toBeVisible();
-  await expect(
-    wardrobe.getByText("Photo saved without background removal."),
   ).toBeVisible();
   await wardrobe.getByRole("button", { name: "Edit" }).click();
   await wardrobe.getByText("More details (optional)").click();
